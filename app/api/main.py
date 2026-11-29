@@ -59,6 +59,7 @@ research_operations = ResearchOperationsProjection(
     milestone_history_path=settings.research_milestone_history,
     scheduler_state_path=settings.research_scheduler_state,
     candidate_v2_health_path=settings.research_candidate_v2_health_report,
+    portfolio_oos_path=settings.research_portfolio_oos_ledger,
 )
 phase41_validation_positions = PositionStore(settings.phase41_validation_position_store)
 hermes3d_auto_state_paths = {

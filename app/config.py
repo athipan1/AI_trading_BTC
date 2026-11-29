@@ -83,6 +83,10 @@ class Settings(BaseSettings):
         default_factory=lambda: _default_research_runtime_artifact("phase574_v2_health.json")
     )
 
+    research_portfolio_oos_ledger: str = Field(
+        default_factory=lambda: _default_research_runtime_artifact("phase577_portfolio_oos.sqlite3")
+    )
+
     phase41_validation_trade_enabled: bool = False
     phase41_validation_position_store: str = "state/phase41-validation-positions.json"
     phase41_validation_notional_usdt: float = Field(default=10.0, gt=0, le=25)

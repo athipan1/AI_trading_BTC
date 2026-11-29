@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.research.portfolio_oos_ledger import snapshot as portfolio_oos_snapshot
 from app.research.promotion_observability import PromotionGateObservability
 
 
@@ -26,6 +27,7 @@ class ResearchOperationsProjection:
         scheduler_state_path: str | Path,
         milestone_history_path: str | Path | None = None,
         candidate_v2_health_path: str | Path | None = None,
+        portfolio_oos_path: str | Path | None = None,
     ) -> None:
         self.promotion_observability = promotion_observability
         self.integrity_report_path = Path(integrity_report_path)
@@ -37,6 +39,8 @@ class ResearchOperationsProjection:
         self.candidate_v2_health_path = (
             Path(candidate_v2_health_path) if candidate_v2_health_path is not None else None
         )
+
+        self.portfolio_oos_path = Path(portfolio_oos_path) if portfolio_oos_path is not None else None
 
     @staticmethod
     def _safe_dict(value: Any) -> dict[str, Any]:
@@ -374,6 +378,10 @@ class ResearchOperationsProjection:
             "milestone_evidence": milestones,
             "scheduler": scheduler,
             "candidate_v2": self._candidate_v2_snapshot(),
+            "portfolio_oos": (
+                portfolio_oos_snapshot(self.portfolio_oos_path) if self.portfolio_oos_path is not None
+                else {"operational_state": "NOT_CONFIGURED", "promotion_allowed": False}
+            ),
             "safety": {
                 "research_only": True,
                 "read_only": True,
