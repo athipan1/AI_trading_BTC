@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import sqlite3
-import tempfile
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,26 +35,35 @@ def initialize(path: Path, pin: dict[str, Any]) -> None:
     if path.exists() or path.is_symlink():
         raise FileExistsError("Phase 5.7.7 already initialized; do not refreeze")
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Publish only a completed database, without replacing any existing file.
-    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
-        temporary = Path(directory) / "new.sqlite3"
-        with closing(sqlite3.connect(temporary)) as db, db:
-            db.executescript("""
-                CREATE TABLE experiment (id INTEGER PRIMARY KEY CHECK(id=1),
-                    payload TEXT NOT NULL, hash TEXT NOT NULL);
-                CREATE TABLE evidence (hour_ms INTEGER PRIMARY KEY, payload TEXT NOT NULL,
-                    hash TEXT NOT NULL);
-                CREATE TABLE heartbeat (id INTEGER PRIMARY KEY CHECK(id=1),
-                    observed_at TEXT NOT NULL, result TEXT NOT NULL);
-            """)
-            db.execute("INSERT INTO experiment VALUES (1, ?, ?)", (encode(pin), digest(pin)))
-            for table in ("experiment", "evidence"):
-                for action in ("UPDATE", "DELETE"):
-                    db.execute(
-                        f"CREATE TRIGGER {table}_{action.lower()} BEFORE {action} ON {table} "
-                        "BEGIN SELECT RAISE(ABORT, 'immutable evidence'); END"
-                    )
-        os.link(temporary, path)
+    # Android/Termux Python may not expose os.link. Reserve the final name
+    # atomically, with no overwrite even if two initializers race.
+    payload = encode(pin)
+    fingerprint = digest(pin)
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError as exc:
+        raise FileExistsError("Phase 5.7.7 already initialized; do not refreeze") from exc
+    os.close(descriptor)
+    # All schema, pin and triggers are committed together. A process death
+    # before commit leaves a reserved invalid ledger, never a second freeze.
+    # Preserve that file for explicit investigation; do not unlink on errors.
+    with closing(connect(path)) as db, db:
+        db.executescript("""
+            BEGIN IMMEDIATE;
+            CREATE TABLE experiment (id INTEGER PRIMARY KEY CHECK(id=1),
+                payload TEXT NOT NULL, hash TEXT NOT NULL);
+            CREATE TABLE evidence (hour_ms INTEGER PRIMARY KEY, payload TEXT NOT NULL,
+                hash TEXT NOT NULL);
+            CREATE TABLE heartbeat (id INTEGER PRIMARY KEY CHECK(id=1),
+                observed_at TEXT NOT NULL, result TEXT NOT NULL);
+        """)
+        db.execute("INSERT INTO experiment VALUES (1, ?, ?)", (payload, fingerprint))
+        for table in ("experiment", "evidence"):
+            for action in ("UPDATE", "DELETE"):
+                db.execute(
+                    f"CREATE TRIGGER {table}_{action.lower()} BEFORE {action} ON {table} "
+                    "BEGIN SELECT RAISE(ABORT, 'immutable evidence'); END"
+                )
 
 
 def read_pin(db: sqlite3.Connection) -> dict[str, Any]:
