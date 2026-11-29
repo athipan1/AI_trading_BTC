@@ -65,3 +65,29 @@ prospective simulated evidence, not permission to promote or trade.
 ```bash
 pytest -q tests/test_phase577_portfolio_oos.py
 ```
+
+## Read-only monitoring
+
+The existing `/research/operations` response adds a separate `portfolio_oos`
+projection; V1/V2 fields and overall state remain unchanged. Hermes3D adds a
+bilingual Portfolio tab with four accounts and the latest 168 base equity
+marks. Rebuild/restart only the affected runtime/office after merging when
+safe; the independent collector does not require either restart. For a
+separate host expose the SQLite file and its directory read-only to runtime
+(or use a consistent SQLite backup updated separately, with freshness checks).
+Set `RESEARCH_PORTFOLIO_OOS_LEDGER` if the default mounted path differs.
+
+Optional independent LINE monitor uses existing exported LINE credentials;
+does not send orders and does not change evidence. Run only after freeze.
+
+```bash
+PYTHONPATH=. python scripts/run_phase577_monitor.py
+# Optional background health/LINE monitoring:
+nohup env PYTHONPATH=. python scripts/run_phase577_monitor.py --watch --line-alerts \
+  > state/research/phase577_monitor.log 2>&1 < /dev/null &
+echo $! > state/research/phase577_monitor.pid
+```
+
+Notifications use the existing transition/repeat/recovery policy with an
+independent state file. A failed send does not acknowledge the alert.
+The monitor must remain running separately to detect a stopped collector.

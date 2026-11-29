@@ -173,10 +173,10 @@ def snapshot(path: Path, *, now: datetime | None = None) -> dict[str, Any]:
         elif (current - datetime.fromisoformat(pin["frozen_at"])).total_seconds() > 900:
             state = "STALE"
         latest_until = rows[-1]["hour_ms"] + HOUR_MS if rows else None
-        if state == "HEALTHY" and current.timestamp() * 1000 - latest_until > 2 * HOUR_MS:
-            state = "STALE"
         if len(rows) == MAX_HOURS and state == "HEALTHY":
             state = "HORIZON_COMPLETE"
+        elif state == "HEALTHY" and current.timestamp() * 1000 - latest_until > 2 * HOUR_MS:
+            state = "STALE"
         return {
             **base, "operational_state": state, "frozen_at": pin["frozen_at"],
             "experiment_hash": digest(pin), "policy_hash": pin["policy_hash"],

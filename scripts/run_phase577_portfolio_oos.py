@@ -5,11 +5,12 @@ import argparse
 import json
 import logging
 import time
+from contextlib import closing
 from pathlib import Path
 
 from app.research.binance_public_ohlcv import BinancePublicOHLCV
 from app.research.portfolio_forward import accumulate, freeze
-from app.research.portfolio_oos_ledger import snapshot
+from app.research.portfolio_oos_ledger import connect, heartbeat, snapshot
 from scripts.run_phase573_fresh_oos import _exclusive_watcher_lock
 
 LOGGER = logging.getLogger("phase577_portfolio_oos")
@@ -53,6 +54,11 @@ def main() -> int:
                     return 0
             except Exception:
                 LOGGER.exception("Phase 5.7.7 rejected run; evidence not advanced")
+                try:
+                    with closing(connect(path)) as db, db:
+                        heartbeat(db, "ERROR")
+                except Exception:
+                    LOGGER.exception("Unable to record Phase 5.7.7 error telemetry")
                 if args.mode == "once":
                     return 1
             try:

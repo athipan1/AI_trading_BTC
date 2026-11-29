@@ -63,7 +63,82 @@ type MilestoneEntry = {
   };
 };
 
+type PortfolioAccount = {
+  equity_usdt?: number | null;
+  return_fraction?: number | null;
+  max_sampled_drawdown?: number | null;
+  closed_trades?: number | null;
+  open_positions?: number | null;
+  circuit_breaker_latched?: boolean;
+  equity_history?: { hour_ms: number; equity_usdt: number }[];
+};
+type PortfolioOOS = {
+  operational_state?: string;
+  observed_hours?: number;
+  frozen_at?: string;
+  observed_at?: string;
+  last_processed_until_ms?: number | null;
+  accounts?: Record<string, PortfolioAccount>;
+};
+
+function PortfolioPanel({ data, locale }: { data?: PortfolioOOS; locale: OfficeLocale }) {
+  const th = locale === "th";
+  const accountNames = ["canonical", "candidate_v2", "canonical_stress", "candidate_v2_stress"];
+  const names = ["Triple EMA", "Candidate V2", "Triple EMA Stress", "V2 Stress"];
+  const curves = accountNames.slice(0, 2).map((name) => data?.accounts?.[name]?.equity_history ?? []);
+  const values = curves.flatMap((curve) => curve.map((point) => point.equity_usdt));
+  const min = values.length ? Math.min(...values) : 0;
+  const max = values.length ? Math.max(...values) : 1;
+  const span = max - min || 1;
+  const pct = (value?: number | null) => value == null ? "-" : (value * 100).toFixed(2) + "%";
+  const money = (value?: number | null) => value == null ? "-" : value.toFixed(2) + " USDT";
+  const state = data?.operational_state ?? "UNKNOWN";
+  const healthy = ["HEALTHY", "WAITING", "HORIZON_COMPLETE"].includes(state);
+  return (
+    <section data-research-portfolio-oos className="space-y-2">
+      <div className={healthy ? "text-cyan-100" : "text-amber-200"}>
+        {th ? "สถานะพอร์ต OOS" : "Portfolio OOS status"}: <strong>{state}</strong>
+      </div>
+      <div className="break-words">{th ? "เริ่ม Freeze" : "Frozen"}: {timestampText(data?.frozen_at)}</div>
+      <div>{th ? "ชั่วโมงที่สะสม" : "Observed hours"}: {data?.observed_hours ?? "-"}</div>
+      <div className="break-words">{th ? "ข้อมูลล่าสุด" : "Last evidence"}: {
+        data?.last_processed_until_ms == null ? "-" : timestampText(new Date(data.last_processed_until_ms).toISOString())
+      }</div>
+      <div className="grid grid-cols-2 gap-1">
+        {accountNames.map((name, index) => {
+          const account = data?.accounts?.[name];
+          return (
+            <div key={name} className="min-w-0 rounded border border-violet-300/20 p-2">
+              <div className="break-words font-medium">{names[index]}</div>
+              <div>{money(account?.equity_usdt)}</div>
+              <div>{th ? "ผลตอบแทน" : "Return"}: {pct(account?.return_fraction)}</div>
+              <div>DD: {pct(account?.max_sampled_drawdown)}</div>
+              <div>{th ? "ปิดเทรด" : "Closed"}: {account?.closed_trades ?? "-"}</div>
+              <div>{th ? "เปิดอยู่" : "Open"}: {account?.open_positions ?? "-"}</div>
+              <div>Breaker: {account?.circuit_breaker_latched == null ? "-" : account.circuit_breaker_latched ? "HALTED" : "Standby"}</div>
+            </div>
+          );
+        })}
+      </div>
+      {values.length > 0 ? (
+        <div>
+          <div>{th ? "กราฟ Equity 168 ชั่วโมงล่าสุด (Base)" : "Last 168 hours equity (base)"}</div>
+          <svg viewBox="0 0 300 90" className="w-full" role="img" aria-label={th ? "กราฟเปรียบเทียบ Equity" : "Equity comparison"}>
+            {curves.map((curve, index) => (
+              <polyline key={index} fill="none" stroke={index === 0 ? "#a78bfa" : "#22d3ee"} strokeWidth="2"
+                points={curve.map((point, i) => (5 + 290 * i / Math.max(1, curve.length - 1)) + "," + (85 - 80 * (point.equity_usdt - min) / span)).join(" ")} />
+            ))}
+          </svg>
+          <div className="flex gap-3"><span className="text-violet-300">Triple EMA</span><span className="text-cyan-300">Candidate V2</span></div>
+        </div>
+      ) : null}
+      <div className="text-amber-200">{th ? "จำลองเท่านั้น — ไม่ส่งออเดอร์ / ไม่อนุญาต Promotion" : "Simulation only — no orders / no promotion"}</div>
+    </section>
+  );
+}
+
 type ResearchOperations = {
+  portfolio_oos?: PortfolioOOS;
   operational_state?: string;
   candidate_v2?: CandidateV2Health;
   forward_oos?: {
@@ -259,7 +334,7 @@ export function ResearchOperationsPanel() {
   const [status, setStatus] = useState<PanelStatus>("loading");
   const [locale, setLocale] = useState<OfficeLocale>("th");
   const [expanded, setExpanded] = useState(false);
-  const [researchTab, setResearchTab] = useState<"v1" | "v2">("v1");
+  const [researchTab, setResearchTab] = useState<"v1" | "v2" | "portfolio">("v1");
 
   const refresh = useCallback(async () => {
     try {
@@ -338,6 +413,9 @@ export function ResearchOperationsPanel() {
                 <button type="button" role="tab" aria-selected={researchTab === "v2"}
                   className={`min-h-9 flex-1 rounded border px-2 ${researchTab === "v2" ? "border-cyan-300 text-cyan-100" : "border-slate-600 text-cyan-100/60"}`}
                   onClick={() => setResearchTab("v2")}>{labels.v2Tab}</button>
+                <button type="button" role="tab" aria-selected={researchTab === "portfolio"}
+                  className={`min-h-9 flex-1 rounded border px-2 ${researchTab === "portfolio" ? "border-cyan-300 text-cyan-100" : "border-slate-600 text-cyan-100/60"}`}
+                  onClick={() => setResearchTab("portfolio")}>{locale === "th" ? "พอร์ต OOS" : "Portfolio"}</button>
               </div>
               {researchTab === "v1" ? (
               <>
@@ -410,6 +488,8 @@ export function ResearchOperationsPanel() {
                 </div>
               </section>
               </>
+              ) : researchTab === "portfolio" ? (
+                <PortfolioPanel data={operations?.portfolio_oos} locale={locale} />
               ) : (
                 <section data-research-candidate-v2 className="space-y-2" aria-label={labels.v2Tab}>
                   <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2">
