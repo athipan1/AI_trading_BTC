@@ -91,3 +91,16 @@ echo $! > state/research/phase577_monitor.pid
 Notifications use the existing transition/repeat/recovery policy with an
 independent state file. A failed send does not acknowledge the alert.
 The monitor must remain running separately to detect a stopped collector.
+
+## Android / Termux initialization compatibility
+
+Python builds on Android can omit `os.link`. Ledger initialization now uses
+exclusive file creation (`O_CREAT | O_EXCL`) and one SQLite transaction for the
+schema, frozen pin and immutable triggers. No hard links are needed. If
+initialization is interrupted before commit, an invalid reserved ledger may
+remain; do not delete or refreeze it automatically. Inspect and preserve it
+for explicit recovery. Existing ledgers are never overwritten. Because source
+hashes are pinned, a ledger already frozen on the earlier implementation must
+not be silently migrated; retain its original code/environment or plan an
+explicit audited migration. The reported Termux failure occurred in temporary
+pytest ledgers, not evidence of a real experiment having been initialized.

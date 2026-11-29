@@ -1,6 +1,7 @@
 """Prospective time boundary, append-only journal and recovery regressions."""
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import closing
 from dataclasses import asdict
@@ -184,3 +185,52 @@ def test_first_eligible_decision_and_closed_trade_replay(monkeypatch) -> None:
     assert trade["opened_at_ms"] == START + HOUR_MS
     assert trade["exit_reason"] == "STOP_INTRABAR"
     assert trade["net_realized_pnl"] < 0
+
+
+def test_initialize_without_hard_link_support(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delattr(os, "link", raising=False)
+    path = tmp_path / "phase577_portfolio_oos.sqlite3"
+    initialize(path, pin())
+    original = path.read_bytes()
+    with closing(connect(path, readonly=True)) as db:
+        assert read_pin(db) == pin()
+        assert read_rows(db, pin()) == []
+    with pytest.raises(FileExistsError, match="do not refreeze"):
+        initialize(path, {**pin(), "policy_hash": "different"})
+    assert path.read_bytes() == original
+
+
+def test_initialize_exclusive_reservation_preserves_racing_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    path = tmp_path / "phase577_portfolio_oos.sqlite3"
+    original_open = os.open
+
+    def racing_open(name: Path, flags: int, mode: int = 0o777) -> int:
+        assert name == path
+        assert flags & os.O_EXCL
+        path.write_bytes(b"existing evidence")
+        return original_open(name, flags, mode)
+
+    monkeypatch.setattr(os, "open", racing_open)
+    with pytest.raises(FileExistsError, match="do not refreeze"):
+        initialize(path, pin())
+    assert path.read_bytes() == b"existing evidence"
+
+
+def test_failed_initialization_stays_fail_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    path = tmp_path / "phase577_portfolio_oos.sqlite3"
+
+    def fail_connect(_path: Path) -> sqlite3.Connection:
+        raise sqlite3.OperationalError("simulated interruption before schema commit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("app.research.portfolio_oos_ledger.connect", fail_connect)
+        with pytest.raises(sqlite3.OperationalError, match="interruption"):
+            initialize(path, pin())
+    assert path.is_file()
+    assert snapshot(path)["operational_state"] == "INVALID"
+    with pytest.raises(FileExistsError, match="do not refreeze"):
+        initialize(path, pin())
