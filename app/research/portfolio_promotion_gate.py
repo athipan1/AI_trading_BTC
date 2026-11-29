@@ -390,6 +390,7 @@ def snapshot(ledger: Path, *, now: datetime | None = None) -> dict[str, Any]:
             return _base("BLOCKED", "EVIDENCE_NOT_ADVANCING")
         return evaluate(rows, pin, registration)
     except (
-        OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, OverflowError, ZeroDivisionError,
+        OSError, sqlite3.Error, ValueError, TypeError, KeyError,
+        AttributeError, OverflowError, ZeroDivisionError,
     ):
         return _base("BLOCKED", "INTEGRITY_OR_REGISTRATION_INVALID")
