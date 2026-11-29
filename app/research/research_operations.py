@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from app.research.portfolio_oos_ledger import snapshot as portfolio_oos_snapshot
+from app.research.portfolio_promotion_gate import snapshot as portfolio_gate_snapshot
 from app.research.promotion_observability import PromotionGateObservability
 
 
@@ -381,6 +382,10 @@ class ResearchOperationsProjection:
             "portfolio_oos": (
                 portfolio_oos_snapshot(self.portfolio_oos_path) if self.portfolio_oos_path is not None
                 else {"operational_state": "NOT_CONFIGURED", "promotion_allowed": False}
+            ),
+            "portfolio_promotion_gate": (
+                portfolio_gate_snapshot(self.portfolio_oos_path) if self.portfolio_oos_path is not None
+                else {"state": "NOT_CONFIGURED", "promotion_allowed": False}
             ),
             "safety": {
                 "research_only": True,

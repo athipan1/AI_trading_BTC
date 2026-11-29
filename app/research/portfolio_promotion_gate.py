@@ -21,7 +21,15 @@ from typing import Any
 
 from app.research.candidate_v2_research import CandidateV2Research
 from app.research.portfolio_forward import code_pin, first_eligible
-from app.research.portfolio_oos_ledger import ACCOUNTS, HOUR_MS, MAX_HOURS, connect, digest, read_pin, read_rows
+from app.research.portfolio_oos_ledger import (
+    ACCOUNTS,
+    HOUR_MS,
+    MAX_HOURS,
+    connect,
+    digest,
+    read_pin,
+    read_rows,
+)
 
 SCHEMA = "phase578_portfolio_gate_v1"
 CONTRACT = {
@@ -84,6 +92,8 @@ def register(
         pin = read_pin(db)
         _validate_experiment(pin)
         rows = read_rows(db, pin)
+    if current < datetime.fromisoformat(pin["frozen_at"]):
+        raise ValueError("registration predates original freeze")
     start = max(pin["first_eligible_ms"], first_eligible(current))
     if rows and rows[-1]["hour_ms"] >= start:
         raise ValueError("clock behind existing evidence")
@@ -117,6 +127,7 @@ def _read_registration(path: Path, pin: dict[str, Any], now: datetime) -> dict[s
         or raw["experiment_hash"] != digest(pin) or raw["contract"] != CONTRACT
         or raw["evaluator_sha256"] != _source_hash()
         or registered.tzinfo is None or registered > now
+        or registered < datetime.fromisoformat(pin["frozen_at"])
         or raw["evaluation_start_ms"] != max(pin["first_eligible_ms"], first_eligible(registered))
         or raw["evaluation_end_exclusive_ms"] != pin["first_eligible_ms"] + MAX_HOURS * HOUR_MS
         or raw["evaluation_end_exclusive_ms"] - raw["evaluation_start_ms"] < 90 * 24 * HOUR_MS
@@ -162,7 +173,9 @@ def _validate_accounts(rows: list[dict[str, Any]], pin: dict[str, Any]) -> None:
                     raise ValueError("foreign, duplicate or non-prospective closed trade")
                 seen[name].add(oid)
                 cash[name] += _number(trade["net_realized_pnl"])
-            if not math.isclose(cash[name], _number(account["realized_cash_usdt"]), rel_tol=1e-9, abs_tol=1e-7):
+            if not math.isclose(
+                cash[name], _number(account["realized_cash_usdt"]), rel_tol=1e-9, abs_tol=1e-7,
+            ):
                 raise ValueError("closed PnL does not reconcile to realized cash")
 
 
@@ -205,7 +218,8 @@ def _metrics(
     regimes = Counter(t.get("entry_market_regime", "UNKNOWN") for t in trades)
     return {
         "closed_trades": len(trades), "window_start_equity_usdt": initial,
-        "window_end_equity_usdt": equity[-1], "return_fraction": equity[-1] / initial - 1 if initial > 0 else None,
+        "window_end_equity_usdt": equity[-1],
+        "return_fraction": equity[-1] / initial - 1 if initial > 0 else None,
         "net_closed_pnl_usdt": sum(pnl),
         "expectancy_usdt": statistics.mean(pnl) if pnl else None,
         "profit_factor": positive / negative if negative > 0 else None,
@@ -315,7 +329,8 @@ def evaluate(
             "relative_return": c["return_fraction"] is not None and b["return_fraction"] is not None
                 and c["return_fraction"] > b["return_fraction"],
             "entry_regime_coverage": all(
-                c["entry_regime_counts"].get(regime, 0) >= CONTRACT["minimum_candidate_entries_each_trend_regime"]
+                c["entry_regime_counts"].get(regime, 0)
+                >= CONTRACT["minimum_candidate_entries_each_trend_regime"]
                 for regime in ("BULL_TREND", "BEAR_TREND")
             ),
             "statistical_confidence": statistical.get("evaluated") is True
@@ -335,7 +350,7 @@ def evaluate(
         "failed_gates": [name for name, value in gates.items() if value == "FAIL"],
         "limits": [
             "No early acceptance; one fixed evaluation at original 5000-hour endpoint.",
-            "Equity returns include carry-in positions; closed trade metrics exclude pre-registration decisions.",
+            "Equity includes carry-in positions; trade metrics exclude pre-registration decisions.",
             "Entry regime coverage is a trade proxy, not full market regime coverage.",
             "Bootstrap is approximate, conditional on this path and chosen block length; not proof of edge.",
             "Synthetic Spot H1 execution and sampled drawdown, not actual Futures fills or liquidation.",
@@ -374,5 +389,7 @@ def snapshot(ledger: Path, *, now: datetime | None = None) -> dict[str, Any]:
         if not rows and now_ms > pin["first_eligible_ms"] + 3 * HOUR_MS:
             return _base("BLOCKED", "EVIDENCE_NOT_ADVANCING")
         return evaluate(rows, pin, registration)
-    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, OverflowError, ZeroDivisionError):
+    except (
+        OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, OverflowError, ZeroDivisionError,
+    ):
         return _base("BLOCKED", "INTEGRITY_OR_REGISTRATION_INVALID")
