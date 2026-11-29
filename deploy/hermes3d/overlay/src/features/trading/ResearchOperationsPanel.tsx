@@ -81,7 +81,64 @@ type PortfolioOOS = {
   accounts?: Record<string, PortfolioAccount>;
 };
 
-function PortfolioPanel({ data, locale }: { data?: PortfolioOOS; locale: OfficeLocale }) {
+type PortfolioGate = {
+  state?: string;
+  reason?: string | null;
+  observed_hours?: number;
+  required_hours?: number;
+  evaluation_end_exclusive_ms?: number;
+  gates?: Record<string, string>;
+  metrics?: Record<string, {
+    closed_trades?: number;
+    profit_factor?: number | null;
+    profit_factor_unbounded?: boolean;
+    expectancy_usdt?: number | null;
+    sharpe_daily_annualized?: number | null;
+    sortino_daily_annualized?: number | null;
+  }>;
+};
+function PortfolioGatePanel({ gate, locale }: { gate?: PortfolioGate; locale: OfficeLocale }) {
+  const th = locale === "th";
+  const state = gate?.state ?? "NOT_CONFIGURED";
+  const c = gate?.metrics?.candidate_v2;
+  const fmt = (n?: number | null) => n == null ? "-" : n.toFixed(2);
+  const names: Record<string, string> = th ? {
+    evidence_integrity: "ความสมบูรณ์ของหลักฐาน",
+    fixed_horizon: "ครบระยะประเมิน",
+    sample_size: "จำนวนตัวอย่าง",
+    net_profitability: "กำไรสุทธิ",
+    profit_factor: "Profit Factor",
+    sharpe: "Sharpe Ratio",
+    portfolio_risk: "ความเสี่ยงพอร์ต",
+    cost_stress: "ทนต่อต้นทุนสูง",
+    relative_return: "ผลตอบแทนเทียบระบบเดิม",
+    entry_regime_coverage: "สภาวะตลาดของเทรด",
+    statistical_confidence: "ความเชื่อมั่นทางสถิติ",
+  } : {};
+  return (
+    <div data-research-portfolio-gate className="space-y-1 rounded border border-violet-300/25 p-2">
+      <div className="font-semibold">{th ? "เกณฑ์ประเมินพอร์ต 5.7.8" : "Portfolio Promotion Gate 5.7.8"}</div>
+      <strong className="break-words text-amber-200">{state}</strong>
+      {gate?.reason ? <div className="break-words">{gate.reason}</div> : null}
+      <div>{th ? "ชั่วโมงประเมิน" : "Evaluation hours"}: {gate?.observed_hours ?? "-"} / {gate?.required_hours ?? "-"}</div>
+      <div className="break-words">{th ? "สิ้นสุดการประเมิน" : "Fixed endpoint"}: {
+        gate?.evaluation_end_exclusive_ms == null ? "-" : timestampText(new Date(gate.evaluation_end_exclusive_ms).toISOString())
+      }</div>
+      <div>{th ? "เทรดปิด V2" : "V2 closed"}: {c?.closed_trades ?? "-"} / 100</div>
+      <div>PF: {c?.profit_factor_unbounded ? "∞" : fmt(c?.profit_factor)} · Exp: {fmt(c?.expectancy_usdt)}</div>
+      <div>Sharpe: {fmt(c?.sharpe_daily_annualized)} · Sortino: {fmt(c?.sortino_daily_annualized)}</div>
+      {Object.entries(gate?.gates ?? {}).map(([name, value]) => (
+        <div key={name} className="flex justify-between gap-2">
+          <span className="min-w-0 break-words">{names[name] ?? name.replace(/_/g, " ")}</span>
+          <span className={value === "PASS" ? "text-green-300" : value === "FAIL" ? "text-red-300" : "text-amber-200"}>{value}</span>
+        </div>
+      ))}
+      <div className="break-words text-amber-200">{th ? "พิจารณาโดยมนุษย์เท่านั้น — ไม่อนุญาตให้ส่งออเดอร์" : "Human review only — no execution authorization"}</div>
+    </div>
+  );
+}
+
+function PortfolioPanel({ data, gate, locale }: { data?: PortfolioOOS; gate?: PortfolioGate; locale: OfficeLocale }) {
   const th = locale === "th";
   const accountNames = ["canonical", "candidate_v2", "canonical_stress", "candidate_v2_stress"];
   const names = ["Triple EMA", "Candidate V2", "Triple EMA Stress", "V2 Stress"];
@@ -132,6 +189,7 @@ function PortfolioPanel({ data, locale }: { data?: PortfolioOOS; locale: OfficeL
           <div className="flex gap-3"><span className="text-violet-300">Triple EMA</span><span className="text-cyan-300">Candidate V2</span></div>
         </div>
       ) : null}
+      <PortfolioGatePanel gate={gate} locale={locale} />
       <div className="text-amber-200">{th ? "จำลองเท่านั้น — ไม่ส่งออเดอร์ / ไม่อนุญาต Promotion" : "Simulation only — no orders / no promotion"}</div>
     </section>
   );
@@ -139,6 +197,7 @@ function PortfolioPanel({ data, locale }: { data?: PortfolioOOS; locale: OfficeL
 
 type ResearchOperations = {
   portfolio_oos?: PortfolioOOS;
+  portfolio_promotion_gate?: PortfolioGate;
   operational_state?: string;
   candidate_v2?: CandidateV2Health;
   forward_oos?: {
@@ -489,7 +548,7 @@ export function ResearchOperationsPanel() {
               </section>
               </>
               ) : researchTab === "portfolio" ? (
-                <PortfolioPanel data={operations?.portfolio_oos} locale={locale} />
+                <PortfolioPanel data={operations?.portfolio_oos} gate={operations?.portfolio_promotion_gate} locale={locale} />
               ) : (
                 <section data-research-candidate-v2 className="space-y-2" aria-label={labels.v2Tab}>
                   <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2">
