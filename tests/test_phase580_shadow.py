@@ -12,6 +12,8 @@ from app.models import Candle, MarketRegime, TradeAction, TradeSignal
 from app.research.candidate_v2 import POLICIES
 from app.research.portfolio_forward import code_pin
 from app.research.portfolio_oos_ledger import HOUR_MS, SCHEMA, connect, digest, initialize
+from app.research.promotion_observability import PromotionGateObservability
+from app.research.research_operations import ResearchOperationsProjection
 from app.research.shadow_engine import WINDOW, compare
 from app.research.shadow_journal import NAME, REVIEW, authorize, collect, snapshot
 from scripts.run_phase580_shadow import demo
@@ -128,3 +130,18 @@ def test_authorized_journal_no_backfill_and_gate_revocation(
         collect(path, market, now=at(6))
     assert market.calls == 2
     assert snapshot(path, now=at(6))["state"] == "LOCKED"
+
+
+def test_operations_exposes_locked_shadow_without_creating_state(tmp_path: Path) -> None:
+    ledger = tmp_path / "phase577_portfolio_oos.sqlite3"
+    report = ResearchOperationsProjection(
+        promotion_observability=PromotionGateObservability(tmp_path / "promotion.json"),
+        integrity_report_path=tmp_path / "integrity.json",
+        checkpoint_path=tmp_path / "checkpoint.json",
+        scheduler_state_path=tmp_path / "scheduler.json",
+        portfolio_oos_path=ledger,
+    ).snapshot()
+    assert report["shadow_trading"]["state"] == "LOCKED"
+    assert report["shadow_trading"]["trade_execution"] is False
+    assert report["portfolio_promotion_gate"]["state"] == "BLOCKED"
+    assert not ledger.with_name(NAME).exists()

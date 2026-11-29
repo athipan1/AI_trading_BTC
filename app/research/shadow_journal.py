@@ -93,7 +93,10 @@ def authorize(ledger: Path, acknowledgement: str, *, now: datetime | None = None
 
 
 def _read(db: sqlite3.Connection) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    raw, checksum = db.execute("SELECT payload, hash FROM authorization WHERE id=1").fetchone()
+    stored = db.execute("SELECT payload, hash FROM authorization WHERE id=1").fetchone()
+    if stored is None:
+        raise ValueError("missing shadow authorization")
+    raw, checksum = stored
     auth = json.loads(raw)
     first = auth["first_candle_open_ms"]
     if (
@@ -106,7 +109,9 @@ def _read(db: sqlite3.Connection) -> tuple[dict[str, Any], list[dict[str, Any]]]
     rows = []
     previous = checksum
     last = first - HOUR_MS
-    for hour, payload, fingerprint in db.execute("SELECT hour_ms, payload, hash FROM decisions ORDER BY hour_ms"):
+    for hour, payload, fingerprint in db.execute(
+        "SELECT hour_ms, payload, hash FROM decisions ORDER BY hour_ms"
+    ):
         row = json.loads(payload)
         if (
             digest(row) != fingerprint or row["previous_hash"] != previous
@@ -114,6 +119,7 @@ def _read(db: sqlite3.Connection) -> tuple[dict[str, Any], list[dict[str, Any]]]
             or row["closed_until_ms"] != hour + HOUR_MS
             or not hour + HOUR_MS <= row["recorded_at_ms"] < hour + 2 * HOUR_MS
             or row["policy_hash"] != digest(auth["policy"])
+            or row["research_only"] is not True
             or row["trade_execution"] is not False or row["promotion_allowed"] is not False
         ):
             raise ValueError("invalid shadow journal chain or decision timestamp")
