@@ -9,10 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from app.models import Candle
+from app.models import Candle, MarketRegime, TradeAction, TradeSignal
 from app.research.candidate_v2 import POLICIES
+from app.research.candidate_v2_research import CandidateV2Research
 from app.research.execution_realism import ExecutionRealismConfig
-from app.research.portfolio_forward import first_eligible, replay_rows, stress_config
+from app.research.portfolio_forward import accumulate, first_eligible, freeze, replay_rows, stress_config
 from app.research.portfolio_oos_ledger import (
     ACCOUNTS,
     HOUR_MS,
@@ -100,3 +101,86 @@ def test_missing_gap_and_invalid_ledger_fail_closed(tmp_path: Path) -> None:
         replay_rows(candles(3)[1:], pin(), START + 3 * HOUR_MS)
     path.write_text("not a database")
     assert snapshot(path)["operational_state"] == "INVALID"
+
+
+def manifest() -> dict:
+    policy = POLICIES[1].to_dict()
+    body = {
+        "schema_version": CandidateV2Research.MANIFEST_SCHEMA_VERSION,
+        "phase": "5.7.2", "research_only": True, "auto_production_promotion": False,
+        "frozen_at": "2026-11-23T16:52:54+00:00",
+        "discovery_cutoff": "2026-08-30T15:00:00+00:00",
+        "selected_policy": policy, "selected_policy_hash": CandidateV2Research._hash(policy),
+        "discovery_order_ids": ["hist-old-discovery-0"],
+        "v1_oos_reuse_allowed": False, "oos_retuning_allowed": False,
+    }
+    return {**body, "manifest_hash": CandidateV2Research._hash(body)}
+
+
+class Market:
+    def __init__(self) -> None:
+        self.calls = 0
+        self.revised = False
+
+    def fetch_range(self, symbol: str, timeframe: str, *, since_ms: int, until_ms: int) -> list[Candle]:
+        self.calls += 1
+        assert symbol == "BTC/USDT" and timeframe == "1h"
+        assert since_ms == START - 300 * HOUR_MS
+        result = candles((until_ms - START) // HOUR_MS)
+        if self.revised:
+            result[0] = result[0].model_copy(update={"volume": 2})
+        return result
+
+
+def at(hours: int) -> datetime:
+    return datetime.fromtimestamp((START + hours * HOUR_MS) / 1000, tz=UTC)
+
+
+def test_real_manifest_freeze_and_catchup(tmp_path: Path) -> None:
+    path = tmp_path / "phase577_portfolio_oos.sqlite3"
+    m = manifest()
+    market = Market()
+    freeze(path, m, now=at(-1))
+    assert accumulate(path, m, market, now=at(1)) == 0
+    assert market.calls == 0
+    assert accumulate(path, m, market, now=at(2)) == 2
+    assert accumulate(path, m, market, now=at(2)) == 0
+    assert market.calls == 1
+    assert accumulate(path, m, market, now=at(5)) == 3
+    market.revised = True
+    with pytest.raises(ValueError, match="revision"):
+        accumulate(path, m, market, now=at(6))
+    with closing(connect(path, readonly=True)) as db:
+        assert len(read_rows(db, read_pin(db))) == 5
+    calls = market.calls
+    m["selected_policy"]["max_long_rsi"] = 999
+    with pytest.raises(ValueError):
+        accumulate(path, m, market, now=at(7))
+    assert market.calls == calls
+
+
+class EntryStub:
+    strategy_id = "stub"
+    min_candles = 2
+
+    def analyze(self, bars: list[Candle], symbol: str, timeframe: str) -> TradeSignal:
+        return TradeSignal(
+            symbol=symbol, timeframe=timeframe,
+            action=TradeAction.BUY if len(bars) <= 301 else TradeAction.HOLD,
+            confidence=1, regime=MarketRegime.BULL_TREND,
+            entry_price=100, stop_loss=95, take_profit=110,
+        )
+
+
+def test_first_eligible_decision_and_closed_trade_replay(monkeypatch) -> None:
+    monkeypatch.setattr("app.research.portfolio_forward.canonical_replay_strategies", lambda: (EntryStub(),))
+    bars = candles(3)
+    bars[301] = bars[301].model_copy(update={"low": 94})
+    first = replay_rows(bars[:302], pin(), START + 2 * HOUR_MS)
+    extended = replay_rows(bars, pin(), START + 3 * HOUR_MS)
+    assert extended[:2] == first
+    assert first[0]["accounts"]["canonical"]["trades"] == []
+    trade = first[1]["accounts"]["canonical"]["trades"][0]
+    assert trade["opened_at_ms"] == START + HOUR_MS
+    assert trade["exit_reason"] == "STOP_INTRABAR"
+    assert trade["net_realized_pnl"] < 0
