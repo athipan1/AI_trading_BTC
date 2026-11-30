@@ -367,7 +367,9 @@ termux_office_rebuild() {
 
 # Trusted exporter only: do not use start_native (it sources trading .env).
 termux_agent_exporter() {
-  (cd "$REPO_ROOT" && python -m app.integrations.hermes_agent.runtime "$1") || {
+  (cd "$REPO_ROOT" && env -i HOME="$HOME" PATH="$PATH" PREFIX="${PREFIX:-}" \
+    TMPDIR="${TMPDIR:-/tmp}" ANDROID_ROOT="${ANDROID_ROOT:-/system}" \
+    ANDROID_DATA="${ANDROID_DATA:-/data}" python -m app.integrations.hermes_agent.runtime "$1") || {
     echo "hermes-agent-exporter: unavailable (trading unaffected)" >&2
   }
 }

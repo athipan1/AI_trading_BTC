@@ -10,10 +10,10 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
-from collections.abc import Iterator
 
 from app.integrations.hermes_agent.exporter import export_snapshot
 from app.integrations.hermes_agent.secure_policy import clean_environment, private_root

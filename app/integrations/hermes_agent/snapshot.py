@@ -51,7 +51,8 @@ def project(raw: object) -> dict[str, object]:
     gate = _object(source.get("portfolio_promotion_gate"))
     shadow = _object(source.get("shadow_trading"))
     for section in (gate, shadow):
-        if section.get("trade_execution") is not False and section.get("state") != "NOT_CONFIGURED":
+        absent_unconfigured = "trade_execution" not in section and section.get("state") == "NOT_CONFIGURED"
+        if section.get("trade_execution") is not False and not absent_unconfigured:
             raise ValueError("unsafe gate or shadow source")
         if section.get("promotion_allowed") is not False:
             raise ValueError("unexpected promotion authority")
