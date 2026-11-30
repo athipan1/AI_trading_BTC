@@ -365,6 +365,13 @@ termux_office_rebuild() {
   return 1
 }
 
+# Trusted exporter only: do not use start_native (it sources trading .env).
+termux_agent_exporter() {
+  (cd "$REPO_ROOT" && python -m app.integrations.hermes_agent.runtime "$1") || {
+    echo "hermes-agent-exporter: unavailable (trading unaffected)" >&2
+  }
+}
+
 termux_start() {
   load_env
   require_env
@@ -378,12 +385,14 @@ termux_start() {
   start_native trading-runtime "python -m uvicorn app.api.main:app --host 0.0.0.0 --port 8000"
   termux_start_research_scheduler
   termux_start_hermes
+  termux_agent_exporter start
 
   sleep 3
   termux_status
 }
 
 termux_stop() {
+  termux_agent_exporter stop
   mkdir -p "$PID_DIR"
   local name pid_file pid
   for name in spot-auto futures-short spot-monitor hermes3d-sidecar trading-runtime phase562-scheduler; do
@@ -413,6 +422,7 @@ termux_status() {
   else
     echo "hermes3d-office: STOPPED"
   fi
+  termux_agent_exporter status
   printf 'runtime: '
   curl -fsS --max-time 3 http://127.0.0.1:8000/health 2>/dev/null || echo "DOWN"
   printf '\noffice: '

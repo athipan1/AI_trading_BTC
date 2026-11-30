@@ -1,0 +1,21 @@
+# Fresh isolated profile only. Do not merge with permissive existing toolsets.
+# Enable MCP and gateway only after security acceptance.
+model:
+  provider: openrouter
+toolsets:
+  - mcp-btc_secure
+platform_toolsets:
+  cli: [mcp-btc_secure]
+  discord: [mcp-btc_secure]
+agent:
+  disabled_toolsets: [terminal, file, code_execution, delegation, cronjob, skills, memory, web, browser, discord, discord_admin]
+mcp_servers:
+  btc_secure:
+    enabled: false
+    command: "/absolute/path/to/mcp-venv/bin/python"
+    args: ["-m", "app.integrations.hermes_agent.secure_mcp", "--snapshot", "/absolute/handoff/research.json", "--memory", "/absolute/handoff/memory.json"]
+    cwd: "/absolute/path/to/isolated-bridge"
+    tools:
+      include: [get_research_status, get_research_memory, propose_memory_capture]
+      resources: false
+      prompts: false
