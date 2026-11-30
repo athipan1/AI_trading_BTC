@@ -138,7 +138,50 @@ function PortfolioGatePanel({ gate, locale }: { gate?: PortfolioGate; locale: Of
   );
 }
 
-function PortfolioPanel({ data, gate, locale }: { data?: PortfolioOOS; gate?: PortfolioGate; locale: OfficeLocale }) {
+type ShadowState = {
+  state?: string;
+  gate_state?: string;
+  reason?: string | null;
+  observed_hours?: number;
+  missing_hours?: number;
+  reference_entries?: number;
+  filtered_entries?: number;
+  entry_acceptance_fraction?: number | null;
+  latest?: {
+    recorded_at_ms?: number;
+    comparisons?: {
+      strategy_id: string;
+      reference: { action: string };
+      candidate: { action: string; reasons: string[] };
+    }[];
+  } | null;
+};
+
+function ShadowPanel({ shadow, locale }: { shadow?: ShadowState; locale: OfficeLocale }) {
+  const th = locale === "th";
+  const pct = shadow?.entry_acceptance_fraction;
+  return (
+    <div data-research-shadow className="space-y-1 rounded border border-violet-300/25 p-2">
+      <div className="font-semibold">{th ? "Shadow Trading 5.8.0 — ระบบสังเกตการณ์" : "Shadow Trading 5.8.0 — Observation"}</div>
+      <strong className="break-words text-amber-200">{shadow?.state ?? "NOT_CONFIGURED"}</strong>
+      <div>Gate: {shadow?.gate_state ?? "-"}</div>
+      {shadow?.reason ? <div className="break-words">{shadow.reason}</div> : null}
+      <div>{th ? "ชั่วโมงสังเกต / ขาดหาย" : "Observed / missing hours"}: {shadow?.observed_hours ?? "-"} / {shadow?.missing_hours ?? "-"}</div>
+      <div>{th ? "สัญญาณอ้างอิง / ถูกกรอง" : "Reference entries / filtered"}: {shadow?.reference_entries ?? "-"} / {shadow?.filtered_entries ?? "-"}</div>
+      <div>{th ? "อัตรายอมรับ Entry" : "Entry acceptance"}: {pct == null ? "-" : (pct * 100).toFixed(2) + "%"}</div>
+      {shadow?.latest?.recorded_at_ms != null ? <div>{timestampText(new Date(shadow.latest.recorded_at_ms).toISOString())}</div> : null}
+      {shadow?.latest?.comparisons?.map((item) => (
+        <div key={item.strategy_id} className="rounded border border-slate-600 p-1 break-words">
+          <div>{item.strategy_id}: {item.reference.action} → {item.candidate.action}</div>
+          <div>{item.candidate.reasons.join("; ")}</div>
+        </div>
+      ))}
+      <div className="text-amber-200">{th ? "สัญญาณอ้างอิง ไม่ใช่ออเดอร์จริง — ล็อกการส่งออเดอร์เสมอ" : "Reference signals, not actual orders — execution always locked"}</div>
+    </div>
+  );
+}
+
+function PortfolioPanel({ data, gate, shadow, locale }: { data?: PortfolioOOS; gate?: PortfolioGate; shadow?: ShadowState; locale: OfficeLocale }) {
   const th = locale === "th";
   const accountNames = ["canonical", "candidate_v2", "canonical_stress", "candidate_v2_stress"];
   const names = ["Triple EMA", "Candidate V2", "Triple EMA Stress", "V2 Stress"];
@@ -190,6 +233,7 @@ function PortfolioPanel({ data, gate, locale }: { data?: PortfolioOOS; gate?: Po
         </div>
       ) : null}
       <PortfolioGatePanel gate={gate} locale={locale} />
+      <ShadowPanel shadow={shadow} locale={locale} />
       <div className="text-amber-200">{th ? "จำลองเท่านั้น — ไม่ส่งออเดอร์ / ไม่อนุญาต Promotion" : "Simulation only — no orders / no promotion"}</div>
     </section>
   );
@@ -198,6 +242,7 @@ function PortfolioPanel({ data, gate, locale }: { data?: PortfolioOOS; gate?: Po
 type ResearchOperations = {
   portfolio_oos?: PortfolioOOS;
   portfolio_promotion_gate?: PortfolioGate;
+  shadow_trading?: ShadowState;
   operational_state?: string;
   candidate_v2?: CandidateV2Health;
   forward_oos?: {
@@ -548,7 +593,7 @@ export function ResearchOperationsPanel() {
               </section>
               </>
               ) : researchTab === "portfolio" ? (
-                <PortfolioPanel data={operations?.portfolio_oos} gate={operations?.portfolio_promotion_gate} locale={locale} />
+                <PortfolioPanel data={operations?.portfolio_oos} gate={operations?.portfolio_promotion_gate} shadow={operations?.shadow_trading} locale={locale} />
               ) : (
                 <section data-research-candidate-v2 className="space-y-2" aria-label={labels.v2Tab}>
                   <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2">

@@ -8,6 +8,7 @@ from typing import Any
 from app.research.portfolio_oos_ledger import snapshot as portfolio_oos_snapshot
 from app.research.portfolio_promotion_gate import snapshot as portfolio_gate_snapshot
 from app.research.promotion_observability import PromotionGateObservability
+from app.research.shadow_journal import snapshot as shadow_snapshot
 
 
 class ResearchOperationsProjection:
@@ -340,6 +341,10 @@ class ResearchOperationsProjection:
                 str(scheduler.get("operational_state") or "UNKNOWN"),
             ]
         )
+        portfolio_gate = (
+            portfolio_gate_snapshot(self.portfolio_oos_path) if self.portfolio_oos_path is not None
+            else {"state": "NOT_CONFIGURED", "promotion_allowed": False}
+        )
         return {
             "schema_version": self.SCHEMA_VERSION,
             "phase": "5.6.7",
@@ -383,9 +388,11 @@ class ResearchOperationsProjection:
                 portfolio_oos_snapshot(self.portfolio_oos_path) if self.portfolio_oos_path is not None
                 else {"operational_state": "NOT_CONFIGURED", "promotion_allowed": False}
             ),
-            "portfolio_promotion_gate": (
-                portfolio_gate_snapshot(self.portfolio_oos_path) if self.portfolio_oos_path is not None
-                else {"state": "NOT_CONFIGURED", "promotion_allowed": False}
+            "portfolio_promotion_gate": portfolio_gate,
+            "shadow_trading": (
+                shadow_snapshot(self.portfolio_oos_path, gate=portfolio_gate)
+                if self.portfolio_oos_path is not None
+                else {"state": "NOT_CONFIGURED", "trade_execution": False, "promotion_allowed": False}
             ),
             "safety": {
                 "research_only": True,
