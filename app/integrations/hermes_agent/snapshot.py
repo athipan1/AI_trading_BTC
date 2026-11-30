@@ -63,7 +63,9 @@ def project(raw: object) -> dict[str, object]:
         "production_mutation": False,
         "operational_state": _state(source.get("operational_state")),
         "forward_oos": {
-            "signals": {"current": _count(signals.get("current")), "required": _count(signals.get("required"))},
+            "signals": {
+                "current": _count(signals.get("current")), "required": _count(signals.get("required")),
+            },
             "evidence_ready": _boolean(oos.get("evidence_ready")),
             "operational_state": _state(oos.get("operational_state")),
         },
