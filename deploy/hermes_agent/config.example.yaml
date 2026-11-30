@@ -1,0 +1,12 @@
+# Merge into an isolated Hermes profile only after verifying OS/network separation.
+# Replace both absolute paths. Leave disabled until operator acceptance.
+mcp_servers:
+  btc_research:
+    enabled: false
+    command: "/absolute/path/to/mcp-venv/bin/python"
+    args: ["-m", "app.integrations.hermes_agent.mcp_server", "--snapshot", "/absolute/read-only/research.json"]
+    cwd: "/absolute/path/to/isolated-bridge"
+    tools:
+      include: ["get_research_status"]
+      resources: false
+      prompts: false
