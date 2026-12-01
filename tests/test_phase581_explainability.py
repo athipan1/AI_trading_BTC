@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.models import MarketRegime, TradeAction, TradeSignal
-from app.research.candidate_v2 import POLICIES
+from app.research.candidate_v2 import POLICIES, EntryQualityPolicy
 from app.research.portfolio_oos_ledger import SCHEMA, digest, initialize
 from app.research.promotion_observability import PromotionGateObservability
 from app.research.research_operations import ResearchOperationsProjection
@@ -32,7 +32,7 @@ def test_synthetic_demo_and_filter_reason() -> None:
 
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("action", [TradeAction.BUY, TradeAction.SHORT])
-def test_predicate_parity(policy, action: TradeAction) -> None:
+def test_predicate_parity(policy: EntryQualityPolicy, action: TradeAction) -> None:
     for regime, trend, volume, atr, rsi, slope in product(
         MarketRegime, (None, 0.1, 1.2, 3), (None, 0.5, 1.0),
         (0, 0.001, 0.06, 0.09), (28, 40, 60, 72, 100), (-0.1, 0, 0.1),
@@ -56,12 +56,16 @@ def test_accepted_and_risk_rejected_are_distinct() -> None:
     item = record["comparisons"][0]
     item.update(candidate=deepcopy(item["reference"]), agreement=True, filtered_entry=False)
     signal = TradeSignal.model_validate(item["candidate"])
-    item["indicative_risk"] = RiskEngine(**RISK).evaluate_entry(signal, REFERENCE_EQUITY).model_dump(mode="json")
+    item["indicative_risk"] = RiskEngine(**RISK).evaluate_entry(
+        signal, REFERENCE_EQUITY,
+    ).model_dump(mode="json")
     row = explain(record, POLICIES[1])["comparisons"][0]
     assert row["policy_state"] == row["indicative_risk_state"] == "PASS"
     item["candidate"]["stop_loss"] = item["reference"]["stop_loss"] = 105
     signal = TradeSignal.model_validate(item["candidate"])
-    item["indicative_risk"] = RiskEngine(**RISK).evaluate_entry(signal, REFERENCE_EQUITY).model_dump(mode="json")
+    item["indicative_risk"] = RiskEngine(**RISK).evaluate_entry(
+        signal, REFERENCE_EQUITY,
+    ).model_dump(mode="json")
     row = explain(record, POLICIES[1])["comparisons"][0]
     assert row["policy_state"] == "PASS" and row["indicative_risk_state"] == "FAIL"
     item["indicative_risk"]["approved"] = True
