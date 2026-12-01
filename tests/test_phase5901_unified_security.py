@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -122,7 +123,10 @@ def test_unsafe_artifacts_rejected(root: Path, name: str, tool: str, kind: str) 
     if kind == "symlink":
         target.symlink_to(root / ".env")
     elif kind == "hardlink":
-        os.link(root / ".env", target)
+        link = getattr(os, "link", None)
+        if link is None:
+            pytest.skip("native hardlink creation unavailable; metadata rejection tested separately")
+        link(root / ".env", target)
     elif kind == "fifo":
         os.mkfifo(target, 0o600)
     elif kind == "public":
@@ -132,6 +136,42 @@ def test_unsafe_artifacts_rejected(root: Path, name: str, tool: str, kind: str) 
         target.mkdir(mode=0o700)
     result = call(RestrictedGateway(root), tool)
     assert result["status"] == "INVALID"
+    assert SECRET not in json.dumps(result)
+
+
+@pytest.mark.parametrize("name,tool", [
+    ("research.json", "get_research_status"), ("memory.json", "get_research_memory"),
+])
+@pytest.mark.parametrize("link_count", [0, 2])
+def test_unsafe_link_metadata_rejected_without_os_link(
+    root: Path, name: str, tool: str, link_count: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC)
+    payload = seed(root, now)
+    if name == "memory.json":
+        item = observation(payload)
+        row = {"digest": digest(item), **item}
+        write_private(root / name, json.dumps({"schema_version": MEMORY_SCHEMA, "items": [row]}))
+
+    gateway = RestrictedGateway(root)
+    assert call(gateway, tool, now)["status"] == "AVAILABLE"
+    original_fstat = os.fstat
+
+    def simulated_fstat(fd: int) -> os.stat_result:
+        meta = original_fstat(fd)
+        if stat.S_ISREG(meta.st_mode):
+            fields = list(meta)
+            fields[3] = link_count  # st_nlink in the stat_result sequence.
+            return os.stat_result(fields)
+        return meta
+
+    # Exercise the actual production guard even on Android without os.link.
+    # A valid payload ensures rejection comes from metadata, not JSON parsing.
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", simulated_fstat)
+        result = call(gateway, tool, now)
+    assert result["status"] == "INVALID"
+    assert "data" not in result and "items" not in result
     assert SECRET not in json.dumps(result)
 
 
