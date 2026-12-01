@@ -130,11 +130,11 @@ def start(root: Path) -> bool:
             return marker(root, RUN)
         if lock_busy(root / CLIENT_LOCK):
             return False  # never adopt/kill an unmanaged (possibly paid) client
-        load_config(root)
         state(root, "STARTING")
         mark(root, RUN)
         repo = Path(__file__).resolve().parents[3]
         try:
+            load_config(root)
             with os.fdopen(private_fd(root / LOG, append=True), "ab") as log:
                 subprocess.Popen(
                     [sys.executable, "-m", MODULE, "watch", "--lease-fd", str(fd)],
@@ -220,7 +220,9 @@ def watch(root: Path, lease_fd: int) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("enable", "disable", "start", "stop", "restart", "status", "watch"))
+    parser.add_argument(
+        "command", choices=("enable", "disable", "start", "stop", "restart", "status", "watch"),
+    )
     parser.add_argument("--lease-fd", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     os.umask(0o077)

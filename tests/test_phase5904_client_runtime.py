@@ -141,7 +141,9 @@ def test_supervisor_transient_startup_retry_then_ready(
         os.close(fd)
 
 
-@pytest.mark.parametrize("code,ready,expected", [(401, False, 1), (403, False, 1), (404, True, 1), (503, False, 3)])
+@pytest.mark.parametrize("code,ready,expected", [
+    (401, False, 1), (403, False, 1), (404, True, 1), (503, False, 3),
+])
 def test_fatal_or_bounded_retries(
     root: Path, monkeypatch: pytest.MonkeyPatch, code: int, ready: bool, expected: int,
 ) -> None:
@@ -201,10 +203,11 @@ def test_unsafe_runtime_files_and_control_lock(root: Path) -> None:
 def test_shell_dispatch_scrubs_inherited_environment(tmp_path: Path) -> None:
     python = tmp_path / "python"
     python.write_text(
-        "#!/bin/sh\n"
-        'test -z "${BINANCE_TESTNET_API_SECRET:-}" || exit 98\n'
-        'test -z "${PYTHONPATH:-}" || exit 99\n'
-        'printf "%s\\n" "$@"\n',
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "assert not os.environ.get('BINANCE_TESTNET_API_SECRET')\n"
+        "assert not os.environ.get('PYTHONPATH')\n"
+        "print(*sys.argv[1:], sep='\\n')\n",
         encoding="utf-8",
     )
     python.chmod(0o700)
@@ -228,3 +231,18 @@ def test_stack_wiring_order_and_aliases() -> None:
     assert "termux_restricted_optional status" in script
     for command in ("enable", "disable", "start", "stop", "restart", "status"):
         assert f"btc-ai-{command}" in script and f"btc-ai-{command}" in installer
+
+
+
+def test_invalid_config_fails_without_spawn(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rt.mark(root, rt.ENABLED)
+    (root / CONFIG_NAME).chmod(0o644)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("invalid configuration must not spawn")
+
+    monkeypatch.setattr(rt.subprocess, "Popen", forbidden)
+    with pytest.raises(PermissionError):
+        rt.start(root)
+    assert rt.status(root)["restricted_client"] == "FAILED"
+    assert not lock_busy(root / rt.LEASE)
