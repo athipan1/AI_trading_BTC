@@ -30,6 +30,13 @@ fi
 COMMANDS=(
   btc-start
   btc-stop
+  btc-restart
+  btc-ai-enable
+  btc-ai-disable
+  btc-ai-start
+  btc-ai-stop
+  btc-ai-restart
+  btc-ai-status
   btc-status
   btc-logs
   btc-office-start
