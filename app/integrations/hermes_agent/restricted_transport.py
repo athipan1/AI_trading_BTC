@@ -27,7 +27,7 @@ def new_client() -> httpx.Client:
 
 def json_request(
     client: httpx.Client, method: str, url: str, authorization: str,
-    *, payload: dict[str, object] | None = None,
+    *, payload: dict[str, object] | None = None, max_bytes: int = MAX_RESPONSE,
 ) -> Any:
     try:
         with client.stream(
@@ -43,7 +43,7 @@ def json_request(
             raw = bytearray()
             for chunk in response.iter_bytes(chunk_size=8192):
                 raw.extend(chunk)
-                if len(raw) > MAX_RESPONSE:
+                if len(raw) > max_bytes:
                     raise RemoteError()
             return json.loads(raw)
     except (httpx.HTTPError, ValueError, RecursionError):
@@ -85,7 +85,15 @@ class OpenRouter:
         self.client = client
         self.config = config
 
-    def analyze(self, context: dict[str, object]) -> str:
+    def analyze(
+        self, context: dict[str, object], *, price_cap: dict[str, int] | None = None,
+    ) -> str:
+        provider: dict[str, object] = {"data_collection": "deny", "zdr": True}
+        token_limit = {"max_completion_tokens": 500}
+        if price_cap is not None:
+            provider.update({"max_price": dict(price_cap), "require_parameters": True,
+                             "allow_fallbacks": False})
+            token_limit = {"max_tokens": 500}
         response = json_request(
             self.client, "POST", OPENROUTER_URL, "Bearer " + self.config.openrouter_key,
             payload={
@@ -100,8 +108,8 @@ class OpenRouter:
                     )},
                     {"role": "user", "content": json.dumps(context, ensure_ascii=True, allow_nan=False)},
                 ],
-                "max_completion_tokens": 500, "stream": False,
-                "provider": {"data_collection": "deny", "zdr": True},
+                **token_limit, "stream": False,
+                "provider": provider,
             },
         )
         try:
@@ -119,4 +127,7 @@ class OpenRouter:
         # Defensive only: model was never given these keys in its messages.
         for secret in (self.config.openrouter_key, self.config.discord_token):
             text = text.replace(secret, "[REDACTED]")
-        return "".join(ch for ch in text if ch == "\n" or ch.isprintable()).strip()[:1600]
+        clean = "".join(ch for ch in text if ch == "\n" or ch.isprintable()).strip()[:1600]
+        if not clean:
+            raise RemoteError()
+        return clean

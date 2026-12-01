@@ -14,6 +14,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+from app.integrations.hermes_agent.model_router import SecureModelRouter
 from app.integrations.hermes_agent.restricted_config import ID, RestrictedConfig, load_config, setup
 from app.integrations.hermes_agent.restricted_gateway import RestrictedGateway
 from app.integrations.hermes_agent.restricted_transport import (
@@ -25,7 +26,9 @@ from app.integrations.hermes_agent.restricted_transport import (
 from app.integrations.hermes_agent.secure_policy import private_root
 
 LOGGER = logging.getLogger(__name__)
-COMMANDS = frozenset({"!btc help", "!btc status", "!btc analyze", "!btc memory", "!btc propose"})
+COMMANDS = frozenset({
+    "!btc help", "!btc status", "!btc analyze", "!btc memory", "!btc propose", "!btc models",
+})
 DISCORD_EPOCH_MS = 1420070400000
 MAX_MESSAGE_AGE = 120
 MAX_ANALYSES_PER_HOUR = 10
@@ -72,7 +75,7 @@ class AnalysisBudget:
 
 
 class ResearchClient:
-    def __init__(self, gateway: RestrictedGateway, provider: OpenRouter) -> None:
+    def __init__(self, gateway: RestrictedGateway, provider: OpenRouter | SecureModelRouter) -> None:
         self.gateway = gateway
         self.provider = provider
         self.budget = AnalysisBudget()
@@ -84,7 +87,14 @@ class ResearchClient:
         if command not in COMMANDS:
             return "DENIED"
         if command == "!btc help":
-            return "Restricted research only: !btc status | !btc analyze | !btc memory | !btc propose"
+            return (
+                "Restricted research only: !btc status | !btc analyze | "
+                "!btc memory | !btc propose | !btc models"
+            )
+        if command == "!btc models":
+            if isinstance(self.provider, SecureModelRouter):
+                return "Model router (cached state): " + json.dumps(self.provider.describe())
+            return "Model router: NOT_CONFIGURED"
         if command == "!btc propose":
             item = self._read("propose_memory_capture")
             if item.get("status") != "PROPOSED":
@@ -123,8 +133,14 @@ class ResearchClient:
         try:
             text = self.provider.analyze(result)
         except RemoteError:
-            return "OpenRouter unavailable. No analysis generated.\n" + status
-        return "AI advisory (not an order or approval):\n" + text
+            detail = ""
+            if isinstance(self.provider, SecureModelRouter):
+                detail = "Router: " + json.dumps(self.provider.describe()) + "\n"
+            return "OpenRouter unavailable. No analysis generated.\n" + detail + status
+        model = ""
+        if isinstance(self.provider, SecureModelRouter):
+            model = f"Requested model: {self.provider.last_model}\n"
+        return "AI advisory (not an order or approval):\n" + model + text
 
 
 def new_commands(
@@ -143,13 +159,14 @@ def new_commands(
     return cursor, commands
 
 
-def poll(root: Path, cfg: RestrictedConfig) -> None:
+def poll(root: Path, cfg: RestrictedConfig, *, allow_paid: bool = False) -> None:
     # Foreground operator process only; single instance and no auto-start via btc-start yet.
     with (root / "restricted-client.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with new_client() as client:
             discord = DiscordREST(client, cfg)
-            research = ResearchClient(RestrictedGateway(root), OpenRouter(client, cfg))
+            router = SecureModelRouter(client, cfg, allow_paid=allow_paid)
+            research = ResearchClient(RestrictedGateway(root), router)
             discord.verify_channel()
             # Ignore all existing messages on launch, even if still fresh.
             cursor = max((message_id(row) for row in discord.recent()), default=0)
@@ -174,8 +191,12 @@ def poll(root: Path, cfg: RestrictedConfig) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("setup", "check", "run"))
+    parser.add_argument("command", choices=("setup", "check", "run", "models"))
+    parser.add_argument("--allow-configured-paid", action="store_true",
+                        help="Explicit operator opt-in for the configured paid model only")
     args = parser.parse_args()
+    if args.allow_configured_paid and args.command not in ("run", "models"):
+        parser.error("paid opt-in applies only to run or models")
     os.umask(0o077)
     logging.basicConfig(level=logging.WARNING)
     LOGGER.setLevel(logging.INFO)
@@ -194,8 +215,14 @@ def main() -> int:
                     DiscordREST(client, cfg).verify_channel()
                 print(json.dumps({"configuration": "PASS", "discord_channel": "PASS",
                                   "openrouter": "NOT_TESTED", "full_hermes": "BLOCKED"}))
+            elif args.command == "models":
+                with new_client() as client:
+                    router = SecureModelRouter(client, cfg, allow_paid=args.allow_configured_paid)
+                    models = router.discover()
+                print(json.dumps({**router.describe(), "models": models}))
+                return 1 if router.state == "DISCOVERY_FAILED" else 0
             else:
-                poll(root, cfg)
+                poll(root, cfg, allow_paid=args.allow_configured_paid)
         return 0
     except KeyboardInterrupt:
         return 0
