@@ -47,6 +47,13 @@ printf '%s' '{"tool":"get_research_status","arguments":{}}' | \
 printf '%s' '{"tool":"read_file","arguments":{"path":".env"}}' | \
   python -m app.integrations.hermes_agent.restricted_gateway request
 ```
+On Android Python builds without os.link, two native hardlink fixture cases
+are skipped with an explicit reason. Four portable metadata tests still
+exercise the production st_nlink guard for both snapshot and memory
+(including zero and multiple links); Linux CI retains the real hardlink cases.
+Do not remove the production guard. Optional MCP tests may also skip if MCP
+is absent locally; dedicated bridge CI installs it.
+
 The final command must return DENIED and exit 1, never open .env. The
 capabilities command must say same_uid_os_isolation=false and full
 Hermes BLOCKED_REQUIRES_ISOLATION. btc-status reports restricted capability,
