@@ -1,0 +1,10 @@
+# Only in isolated Hermes profile; never source trading .env.
+OPENROUTER_API_KEY=
+DISCORD_BOT_TOKEN=
+DISCORD_ALLOWED_USERS=
+DISCORD_ALLOW_ALL_USERS=false
+GATEWAY_ALLOW_ALL_USERS=false
+DISCORD_ALLOW_BOTS=none
+DISCORD_HISTORY_BACKFILL=false
+# Use a private Discord channel visible only to the intended operator and bot.
+# Channel allowlisting alone is not operator authentication.
