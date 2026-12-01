@@ -251,7 +251,9 @@ def test_router_client_local_report_and_cached_status(cfg: RestrictedConfig, tmp
 
 
 
-def test_poll_stop_before_network(cfg: RestrictedConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_poll_stop_before_network(
+    cfg: RestrictedConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     def forbidden() -> None:
         raise AssertionError("stop requested before startup: no network")
 
