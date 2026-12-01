@@ -102,8 +102,8 @@ def envelope(raw: object, *, now: datetime) -> dict[str, object]:
     }
 
 
-def read_snapshot(path: Path, *, now: datetime | None = None) -> dict[str, object]:
-    """Fail closed; snapshot capture time does not attest source evidence freshness."""
+def decode_snapshot(raw: bytes, *, now: datetime | None = None) -> dict[str, object]:
+    """Decode already bounded input; capture time does not attest source freshness."""
     current = now or datetime.now(UTC)
     result: dict[str, object] = {
         "schema_version": SCHEMA,
@@ -113,8 +113,6 @@ def read_snapshot(path: Path, *, now: datetime | None = None) -> dict[str, objec
         "promotion_allowed": False,
     }
     try:
-        with path.open("rb") as stream:
-            raw = stream.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise ValueError("oversized snapshot")
         payload = _object(json.loads(raw))
@@ -131,7 +129,24 @@ def read_snapshot(path: Path, *, now: datetime | None = None) -> dict[str, objec
         if age > MAX_AGE_SECONDS:
             return {**result, "status": "STALE"}
         return {**result, "status": "AVAILABLE", "data": project(payload.get("data"))}
-    except FileNotFoundError:
-        return {**result, "status": "MISSING"}
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
         return {**result, "status": "INVALID"}
+
+
+def read_snapshot(path: Path, *, now: datetime | None = None) -> dict[str, object]:
+    """Read the operator-selected path for the existing isolated bridge."""
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_BYTES + 1)
+    except FileNotFoundError:
+        return snapshot_unavailable("MISSING")
+    except OSError:
+        return snapshot_unavailable("INVALID")
+    return decode_snapshot(raw, now=now)
+
+
+def snapshot_unavailable(status: str) -> dict[str, object]:
+    return {
+        "schema_version": SCHEMA, "read_only": True, "advisory_only": True,
+        "trade_execution": False, "promotion_allowed": False, "status": status,
+    }

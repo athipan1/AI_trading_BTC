@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from app.integrations.hermes_agent.exporter import export_snapshot
+from app.integrations.hermes_agent.restricted_gateway import FULL_AGENT_STATUS, MODE
 from app.integrations.hermes_agent.secure_policy import clean_environment, private_root
 from app.integrations.hermes_agent.snapshot import read_snapshot
 
@@ -44,6 +45,9 @@ def status(root: Path) -> dict[str, object]:
         "exporter": "RUNNING" if running else "STOPPED",
         "snapshot": read_snapshot(root / "research.json")["status"],
         "hermes_agent": "EXTERNAL_ISOLATED_PROFILE_NOT_MANAGED",
+        "same_uid_full_agent": FULL_AGENT_STATUS,
+        "restricted_gateway": MODE,
+        "restricted_gateway_network_service": False,
     }
 
 

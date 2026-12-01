@@ -7,6 +7,13 @@ Agent disabled or use another device. No trading secrets are ever released,
 even after approval. Existing Phase 5.9.0 MCP remains backward compatible;
 use the new secure_mcp only in an isolated profile.
 
+## Same-Termux restricted deployment option
+
+See [Unified Runtime Security Hardening](PHASE5901_UNIFIED_SECURITY.md).
+The same-UID option is a fixed-function research gateway, not a sandbox for
+the general-purpose Hermes Agent. Keep full Hermes disabled on the trading
+UID. The isolated deployment instructions below remain valid.
+
 ## 5.9.0.1 — Security boundary and acceptance
 
 Trading side (existing Termux): use a harmless canary, never print .env.

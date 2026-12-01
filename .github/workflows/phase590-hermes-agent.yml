@@ -16,4 +16,4 @@ jobs:
       - run: pip install -r deploy/hermes_agent/requirements.txt "pytest>=8.4,<9"
       - run: bash -n scripts/btc-stack.sh
       - run: python -c "from mcp.server.fastmcp import FastMCP"
-      - run: python -m pytest tests/test_phase590_hermes_agent.py tests/test_phase590_hermes_mcp.py tests/test_phase591_security.py
+      - run: python -m pytest tests/test_phase590_hermes_agent.py tests/test_phase590_hermes_mcp.py tests/test_phase591_security.py tests/test_phase5901_unified_security.py

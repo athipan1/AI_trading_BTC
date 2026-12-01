@@ -13,11 +13,9 @@ if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
 
 
-def read_memory(path: Path) -> dict[str, object]:
+def decode_memory(raw: bytes) -> dict[str, object]:
     base: dict[str, object] = {"schema_version": MEMORY_SCHEMA, "advisory_only": True}
     try:
-        with path.open("rb") as stream:
-            raw = stream.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise ValueError("oversized memory")
         payload = json.loads(raw)
@@ -33,18 +31,30 @@ def read_memory(path: Path) -> dict[str, object]:
                 raise ValueError("memory digest mismatch")
             items.append({"digest": digest(item), **item})
         return {**base, "status": "AVAILABLE", "items": items}
-    except FileNotFoundError:
-        return {**base, "status": "MISSING"}
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
         return {**base, "status": "INVALID"}
 
 
-def propose(path: Path) -> dict[str, object]:
-    result = read_snapshot(path)
+def read_memory(path: Path) -> dict[str, object]:
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_BYTES + 1)
+    except FileNotFoundError:
+        return {"schema_version": MEMORY_SCHEMA, "advisory_only": True, "status": "MISSING"}
+    except OSError:
+        return {"schema_version": MEMORY_SCHEMA, "advisory_only": True, "status": "INVALID"}
+    return decode_memory(raw)
+
+
+def propose_result(result: dict[str, object]) -> dict[str, object]:
     if result["status"] != "AVAILABLE":
         return {"status": result["status"], "authorized": False}
     return {"status": "PROPOSED", "action": ACTION, "digest": digest(observation(result)),
             "authorized": False, "operator_confirmation_required": True}
+
+
+def propose(path: Path) -> dict[str, object]:
+    return propose_result(read_snapshot(path))
 
 
 def build_server(snapshot: Path, memory: Path) -> FastMCP:
