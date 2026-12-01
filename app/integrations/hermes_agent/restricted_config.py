@@ -37,7 +37,10 @@ class RestrictedConfig:
             raise ValueError("invalid restricted configuration field")
         if any(ID.fullmatch(raw[key]) is None for key in ("guild_id", "channel_id", "user_id")):
             raise ValueError("explicit Discord snowflake IDs required")
-        if len(raw["model"]) > 120 or not MODEL.fullmatch(raw["model"]) or raw["model"] == "openrouter/auto":
+        if (
+            len(raw["model"]) > 120 or not MODEL.fullmatch(raw["model"])
+            or raw["model"] in ("openrouter/auto", "openrouter/free")
+        ):
             raise ValueError("explicit OpenRouter model required")
         if any(not TOKEN.fullmatch(raw[key]) for key in ("openrouter_key", "discord_token")):
             raise ValueError("invalid AI credential format")

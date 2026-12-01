@@ -16,7 +16,12 @@ from pathlib import Path
 
 from app.integrations.hermes_agent.restricted_config import ID, RestrictedConfig, load_config, setup
 from app.integrations.hermes_agent.restricted_gateway import RestrictedGateway
-from app.integrations.hermes_agent.restricted_transport import DiscordREST, OpenRouter, RemoteError, new_client
+from app.integrations.hermes_agent.restricted_transport import (
+    DiscordREST,
+    OpenRouter,
+    RemoteError,
+    new_client,
+)
 from app.integrations.hermes_agent.secure_policy import private_root
 
 LOGGER = logging.getLogger(__name__)
@@ -122,6 +127,22 @@ class ResearchClient:
         return "AI advisory (not an order or approval):\n" + text
 
 
+def new_commands(
+    rows: list[dict[str, object]], cfg: RestrictedConfig, cursor: int, now: float,
+) -> tuple[int, list[str]]:
+    """Consume IDs before handling commands; invalid messages never reach the research client."""
+    commands = []
+    for row in sorted(rows, key=message_id):
+        current = message_id(row)
+        if current <= cursor:
+            continue
+        cursor = current
+        command = authorized_command(row, cfg, now)
+        if command is not None:
+            commands.append(command)
+    return cursor, commands
+
+
 def poll(root: Path, cfg: RestrictedConfig) -> None:
     # Foreground operator process only; single instance and no auto-start via btc-start yet.
     with (root / "restricted-client.lock").open("a+b") as lock:
@@ -137,16 +158,9 @@ def poll(root: Path, cfg: RestrictedConfig) -> None:
             while True:
                 delay = 5
                 try:
-                    rows = sorted(discord.recent(), key=message_id)
-                    for row in rows:
-                        current = message_id(row)
-                        if current <= cursor:
-                            continue
-                        cursor = current
-                        command = authorized_command(row, cfg, time.time())
-                        if command is None:
-                            continue
-                        # Advance cursor before side effects; never retry a failed send or paid request.
+                    cursor, commands = new_commands(discord.recent(), cfg, cursor, time.time())
+                    # Advance cursor before side effects; never retry a failed send or paid request.
+                    for command in commands:
                         discord.verify_channel()
                         reply = research.respond(command, now=time.monotonic())
                         discord.send(reply)

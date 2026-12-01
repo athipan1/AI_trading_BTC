@@ -12,10 +12,16 @@ from app.integrations.hermes_agent.restricted_client import (
     AnalysisBudget,
     ResearchClient,
     authorized_command,
+    new_commands,
 )
 from app.integrations.hermes_agent.restricted_config import CONFIG_NAME, RestrictedConfig, load_config
 from app.integrations.hermes_agent.restricted_gateway import RestrictedGateway
-from app.integrations.hermes_agent.restricted_transport import DiscordREST, OpenRouter, RemoteError, new_client
+from app.integrations.hermes_agent.restricted_transport import (
+    DiscordREST,
+    OpenRouter,
+    RemoteError,
+    new_client,
+)
 from app.integrations.hermes_agent.snapshot import SOURCE_SCHEMA, envelope
 
 NOW = 1796112000.0
@@ -45,8 +51,12 @@ def seed(root: Path) -> None:
     raw = {
         "schema_version": SOURCE_SCHEMA, "research_only": True, "read_only": True,
         "trade_execution": False, "production_mutation": False, "secret": "BINANCE-FAKE",
-        "portfolio_promotion_gate": {"state": "WAITING", "trade_execution": False, "promotion_allowed": False},
-        "shadow_trading": {"state": "LOCKED", "trade_execution": False, "promotion_allowed": False},
+        "portfolio_promotion_gate": {
+            "state": "WAITING", "trade_execution": False, "promotion_allowed": False,
+        },
+        "shadow_trading": {
+            "state": "LOCKED", "trade_execution": False, "promotion_allowed": False,
+        },
     }
     path = root / "research.json"
     path.write_text(json.dumps(envelope(raw, now=datetime.now(UTC))), encoding="utf-8")
@@ -190,3 +200,24 @@ def test_redirects_not_followed_and_errors_sanitized(cfg: RestrictedConfig) -> N
         assert len(seen) == 1 and KEY not in str(exc.value)
     with new_client() as http:
         assert http.trust_env is False and http.follow_redirects is False
+
+
+
+def test_poll_cursor_consumes_replays_and_denied_messages(cfg: RestrictedConfig) -> None:
+    first = message(cfg)
+    ident = int(first["id"])
+    denied = first | {"id": str(ident + 1), "content": "!btc terminal"}
+    second = first | {"id": str(ident + 2), "content": "!btc status"}
+    cursor, commands = new_commands([second, denied, first, first], cfg, ident - 1, NOW)
+    assert cursor == ident + 2
+    assert commands == ["!btc analyze", "!btc status"]
+    assert new_commands([first, denied, second], cfg, cursor, NOW) == (cursor, [])
+
+
+def test_provider_error_uses_deterministic_status(cfg: RestrictedConfig, tmp_path: Path) -> None:
+    seed(tmp_path)
+    with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(429))) as http:
+        app = ResearchClient(RestrictedGateway(tmp_path), OpenRouter(http, cfg))
+        result = app.respond("!btc analyze", now=0)
+        assert "OpenRouter unavailable" in result and "Forward OOS" in result
+        assert "rate limit" in app.respond("!btc analyze", now=1)

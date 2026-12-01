@@ -31,11 +31,15 @@ def json_request(
 ) -> Any:
     try:
         with client.stream(
-            method, url, headers={"Authorization": authorization, "Accept": "application/json"},
+            method, url, headers={
+                "Authorization": authorization, "Accept": "application/json", "Accept-Encoding": "identity",
+            },
             json=payload,
         ) as response:
             if response.status_code != 200:
                 raise RemoteError(response.status_code)
+            if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                raise RemoteError()
             raw = bytearray()
             for chunk in response.iter_bytes(chunk_size=8192):
                 raw.extend(chunk)
@@ -90,7 +94,8 @@ class OpenRouter:
                     {"role": "system", "content": (
                         "Summarize only the supplied sanitized BTC research observation in Thai. "
                         "Distinguish forward signals from portfolio hours and historical memory. "
-                        "Do not infer realized returns, approve promotion, issue commands or recommend orders. "
+                        "Do not infer realized returns, approve promotion, issue commands "
+                        "or recommend orders. "
                         "Mention uncertainty; this is advisory only. Use concise plain text."
                     )},
                     {"role": "user", "content": json.dumps(context, ensure_ascii=True, allow_nan=False)},
