@@ -181,7 +181,80 @@ function ShadowPanel({ shadow, locale }: { shadow?: ShadowState; locale: OfficeL
   );
 }
 
-function PortfolioPanel({ data, gate, shadow, locale }: { data?: PortfolioOOS; gate?: PortfolioGate; shadow?: ShadowState; locale: OfficeLocale }) {
+type ExplanationCheck = {
+  name: string;
+  observed: number | string | null;
+  operator: string;
+  threshold: number | string | number[];
+  status: string;
+};
+type ShadowExplanation = {
+  state?: string;
+  reason?: string | null;
+  source_state?: string;
+  policy_name?: string;
+  comparisons?: {
+    strategy_id: string;
+    reference_action: string;
+    candidate_action: string;
+    reason_code: string;
+    policy_state: string;
+    checks: ExplanationCheck[];
+    reference_reasons: string[];
+    candidate_reasons: string[];
+    indicative_risk_state: string;
+    indicative_risk?: { approved: boolean; quantity: number; max_loss: number; reason: string } | null;
+    entry_price?: number | null;
+    stop_loss?: number | null;
+    take_profit?: number | null;
+  }[];
+};
+function ExplainabilityPanel({ data, locale }: { data?: ShadowExplanation; locale: OfficeLocale }) {
+  const th = locale === "th";
+  const labels: Record<string, string> = th ? {
+    market_regime: "สภาวะตลาด", trend_strength_atr: "ความแรงแนวโน้ม (ATR)",
+    volume_ratio_20: "อัตราปริมาณซื้อขาย", atr_pct: "ATR / ราคา (สัดส่วน)",
+    rsi_14: "RSI 14", ema20_slope_3: "ความชัน EMA20", ema50_slope_3: "ความชัน EMA50",
+    ENTRY_ACCEPTED: "ผ่านตัวกรอง Entry", ENTRY_FILTERED: "ไม่ผ่านตัวกรอง Entry",
+    REFERENCE_EXIT: "สัญญาณออกอ้างอิง", REFERENCE_HOLD: "รอสัญญาณอ้างอิง",
+    NOT_APPLICABLE: "ไม่ต้องประเมิน", MISSING: "ข้อมูลไม่ครบ",
+    PASS: "ผ่าน", FAIL: "ไม่ผ่าน", LOCKED: "ล็อก", WAITING: "รอข้อมูล",
+    INVALID: "ข้อมูลไม่ถูกต้อง", EXPLAINED: "อธิบายแล้ว", STALE: "ข้อมูลเก่า",
+    PORTFOLIO_GATE_NOT_ELIGIBLE: "ยังไม่ผ่านเกณฑ์ Portfolio Gate",
+    HUMAN_AUTHORIZATION_REQUIRED: "รอมนุษย์อนุมัติ", NO_RECORDED_DECISION: "ยังไม่มีการตัดสินใจ",
+  } : {};
+  const label = (key: string) => labels[key] ?? key;
+  const fmt = (v: number | string | number[] | null | undefined): string =>
+    v == null ? "-" : Array.isArray(v) ? v.map(fmt).join(" – ") : typeof v === "number" ? String(v) : v;
+  return (
+    <div data-research-shadow-explainability className="space-y-2 rounded border border-violet-300/25 p-2">
+      <div className="font-semibold">{th ? "เหตุผลการตัดสินใจ 5.8.1" : "Decision Explainability 5.8.1"}</div>
+      <div className="break-words">{label(data?.state ?? "NOT_CONFIGURED")} {data?.policy_name ?? ""}</div>
+      {data?.source_state === "STALE" ? <div className="text-amber-200">{label("STALE")}</div> : null}
+      {data?.reason ? <div className="break-words">{label(data.reason)}</div> : null}
+      {data?.comparisons?.map((item) => (
+        <details key={item.strategy_id} className="rounded border border-slate-600 p-1 break-words">
+          <summary>{item.strategy_id}: {item.reference_action} → {item.candidate_action}</summary>
+          <div>{label(item.reason_code)} · {label(item.policy_state)}</div>
+          <div>{item.reference_reasons.join("; ")}</div>
+          <div>{item.candidate_reasons.join("; ")}</div>
+          {item.checks.map((check) => (
+            <div key={check.name} className="grid grid-cols-[1fr_auto] gap-1 border-t border-slate-700 py-1">
+              <span className="min-w-0 break-words">{label(check.name)}: {fmt(check.observed)} {check.operator === "between_inclusive" ? (th ? "ในช่วง" : "in range") : check.operator} {fmt(check.threshold)}</span>
+              <span className={check.status === "PASS" ? "text-green-300" : "text-amber-200"}>{label(check.status)}</span>
+            </div>
+          ))}
+          <div>{th ? "ความเสี่ยงจำลอง" : "Indicative risk"}: {label(item.indicative_risk_state)}</div>
+          {item.indicative_risk ? <div>{item.indicative_risk.reason} · Qty {fmt(item.indicative_risk.quantity)} · Max loss {fmt(item.indicative_risk.max_loss)} USDT</div> : null}
+          {item.entry_price != null ? <div>Entry {fmt(item.entry_price)} · SL {fmt(item.stop_loss)} · TP {fmt(item.take_profit)}</div> : null}
+        </details>
+      ))}
+      <div className="text-amber-200">{th ? "อธิบายจากกฎเดิมเท่านั้น ไม่ใช่สิทธิ์ส่งออเดอร์" : "Derived rule trace only — no order permission"}</div>
+    </div>
+  );
+}
+
+function PortfolioPanel({ data, gate, shadow, explanation, locale }: { data?: PortfolioOOS; gate?: PortfolioGate; shadow?: ShadowState; explanation?: ShadowExplanation; locale: OfficeLocale }) {
   const th = locale === "th";
   const accountNames = ["canonical", "candidate_v2", "canonical_stress", "candidate_v2_stress"];
   const names = ["Triple EMA", "Candidate V2", "Triple EMA Stress", "V2 Stress"];
@@ -234,6 +307,7 @@ function PortfolioPanel({ data, gate, shadow, locale }: { data?: PortfolioOOS; g
       ) : null}
       <PortfolioGatePanel gate={gate} locale={locale} />
       <ShadowPanel shadow={shadow} locale={locale} />
+      <ExplainabilityPanel data={explanation} locale={locale} />
       <div className="text-amber-200">{th ? "จำลองเท่านั้น — ไม่ส่งออเดอร์ / ไม่อนุญาต Promotion" : "Simulation only — no orders / no promotion"}</div>
     </section>
   );
@@ -243,6 +317,7 @@ type ResearchOperations = {
   portfolio_oos?: PortfolioOOS;
   portfolio_promotion_gate?: PortfolioGate;
   shadow_trading?: ShadowState;
+  shadow_explainability?: ShadowExplanation;
   operational_state?: string;
   candidate_v2?: CandidateV2Health;
   forward_oos?: {
@@ -593,7 +668,7 @@ export function ResearchOperationsPanel() {
               </section>
               </>
               ) : researchTab === "portfolio" ? (
-                <PortfolioPanel data={operations?.portfolio_oos} gate={operations?.portfolio_promotion_gate} shadow={operations?.shadow_trading} locale={locale} />
+                <PortfolioPanel data={operations?.portfolio_oos} gate={operations?.portfolio_promotion_gate} shadow={operations?.shadow_trading} explanation={operations?.shadow_explainability} locale={locale} />
               ) : (
                 <section data-research-candidate-v2 className="space-y-2" aria-label={labels.v2Tab}>
                   <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2">
