@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.integrations.hermes_agent.model_router import SecureModelRouter
 from app.integrations.hermes_agent.restricted_client import (
     DISCORD_EPOCH_MS,
     AnalysisBudget,
@@ -221,3 +222,28 @@ def test_provider_error_uses_deterministic_status(cfg: RestrictedConfig, tmp_pat
         result = app.respond("!btc analyze", now=0)
         assert "OpenRouter unavailable" in result and "Forward OOS" in result
         assert "rate limit" in app.respond("!btc analyze", now=1)
+
+
+
+def test_router_client_local_report_and_cached_status(cfg: RestrictedConfig, tmp_path: Path) -> None:
+    seed(tmp_path)
+    seen: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.method == "GET"
+        seen.append(str(req.url))
+        return httpx.Response(200, json={"data": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        router = SecureModelRouter(http, cfg)
+        app = ResearchClient(RestrictedGateway(tmp_path), router)
+        assert "NOT_TESTED" in app.respond("!btc models", now=0)
+        assert "Forward OOS" in app.respond("!btc status", now=0)
+        assert not seen
+        assert "DENIED" == app.respond("!btc models --allow-configured-paid", now=0)
+        result = app.respond("!btc analyze", now=0)
+        assert "NO_ELIGIBLE_MODEL" in result and "Forward OOS" in result
+        assert "No analysis generated" in result
+        assert "NO_ELIGIBLE_MODEL" in app.respond("!btc models", now=1)
+        assert len(seen) == 2
+        assert not (tmp_path / "approval.sqlite3").exists()

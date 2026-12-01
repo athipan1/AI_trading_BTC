@@ -49,7 +49,7 @@ models performs metadata discovery only, no completion. Empty candidate
 list is a valid fail-closed outcome; DISCOVERY_FAILED means metadata error.
 In the configured private Discord channel send !btc models, !btc status,
 then !btc analyze. !btc models shows cached status only; no remote call.
-Check that forbidden commands remain ignored. AI replies label actual model;
+Check that forbidden commands remain ignored. AI replies label the requested successful model;
 unavailable replies remain local evidence. No credential reentry needed.
 
 Optional paid mode is explicit local operator action ONLY. First configure
@@ -60,7 +60,9 @@ are within USD 1/M prompt and 5/M completion and no positive request/image/
 other reported charge except bounded input cache prices. Request price
 caps are sent as a second layer. Operator must independently approve actual
 budget and configure key spend limit. This flag is off by default and
-not persisted. No paid mode has been activated by this change.
+not persisted. No paid mode has been activated by this change. The low-level OpenRouter
+transport is retained for trusted diagnostics; only the routed client
+applies this discovery and cost policy.
 
 No real OpenRouter inference or Termux acceptance is asserted by mocked
 CI tests. No changes to trading, approvals, memory, OS isolation, or

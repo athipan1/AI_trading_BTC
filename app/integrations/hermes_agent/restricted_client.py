@@ -26,7 +26,9 @@ from app.integrations.hermes_agent.restricted_transport import (
 from app.integrations.hermes_agent.secure_policy import private_root
 
 LOGGER = logging.getLogger(__name__)
-COMMANDS = frozenset({"!btc help", "!btc status", "!btc analyze", "!btc memory", "!btc propose", "!btc models"})
+COMMANDS = frozenset({
+    "!btc help", "!btc status", "!btc analyze", "!btc memory", "!btc propose", "!btc models",
+})
 DISCORD_EPOCH_MS = 1420070400000
 MAX_MESSAGE_AGE = 120
 MAX_ANALYSES_PER_HOUR = 10
@@ -85,7 +87,10 @@ class ResearchClient:
         if command not in COMMANDS:
             return "DENIED"
         if command == "!btc help":
-            return "Restricted research only: !btc status | !btc analyze | !btc memory | !btc propose | !btc models"
+            return (
+                "Restricted research only: !btc status | !btc analyze | "
+                "!btc memory | !btc propose | !btc models"
+            )
         if command == "!btc models":
             if isinstance(self.provider, SecureModelRouter):
                 return "Model router (cached state): " + json.dumps(self.provider.describe())
@@ -134,7 +139,7 @@ class ResearchClient:
             return "OpenRouter unavailable. No analysis generated.\n" + detail + status
         model = ""
         if isinstance(self.provider, SecureModelRouter):
-            model = f"Model: {self.provider.last_model}\n"
+            model = f"Requested model: {self.provider.last_model}\n"
         return "AI advisory (not an order or approval):\n" + model + text
 
 
@@ -160,7 +165,8 @@ def poll(root: Path, cfg: RestrictedConfig, *, allow_paid: bool = False) -> None
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with new_client() as client:
             discord = DiscordREST(client, cfg)
-            research = ResearchClient(RestrictedGateway(root), SecureModelRouter(client, cfg, allow_paid=allow_paid))
+            router = SecureModelRouter(client, cfg, allow_paid=allow_paid)
+            research = ResearchClient(RestrictedGateway(root), router)
             discord.verify_channel()
             # Ignore all existing messages on launch, even if still fresh.
             cursor = max((message_id(row) for row in discord.recent()), default=0)
