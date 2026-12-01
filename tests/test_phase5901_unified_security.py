@@ -64,7 +64,7 @@ def test_unknown_tool_denied_without_read(root: Path, name: str, monkeypatch: py
     assert call(RestrictedGateway(root), name)["status"] == "DENIED"
 
 
-@pytest.mark.parametrize("request", [
+@pytest.mark.parametrize("payload", [
     {"tool": "get_research_status", "arguments": {"path": "../../.env"}},
     {"tool": "get_research_memory", "arguments": {"url": "http://127.0.0.1:8000"}},
     {"tool": "propose_memory_capture", "arguments": {"approve": True}},
@@ -74,8 +74,8 @@ def test_unknown_tool_denied_without_read(root: Path, name: str, monkeypatch: py
     {"tool": "get_research_status"},
     [],
 ])
-def test_argument_injection_denied(root: Path, request: object) -> None:
-    assert RestrictedGateway(root).dispatch(request)["status"] == "DENIED"
+def test_argument_injection_denied(root: Path, payload: object) -> None:
+    assert RestrictedGateway(root).dispatch(payload)["status"] == "DENIED"
 
 
 def test_request_decoder_denies_duplicates_and_malformed(root: Path) -> None:
