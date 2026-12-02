@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from app.notifications.discord_webhook import select_notifier
 from app.notifications.line_messaging import LineMessagingNotifier
 from app.research.candidate_v2_alerts import CandidateV2AlertPolicy
 from app.research.portfolio_oos_ledger import snapshot
@@ -43,8 +44,11 @@ def monitor_once(path: Path, *, line_alerts: bool = False) -> dict[str, Any]:
     if kind is not None:
         token = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
         target = os.environ.get("LINE_TARGET_ID", "").strip()
-        if not token or not target:
-            LOGGER.warning("Phase 5.7.7 LINE credentials missing; no notification acknowledged")
+        notifier = select_notifier(
+            lambda: LineMessagingNotifier(token, target) if token and target else None
+        )
+        if notifier is None:
+            LOGGER.warning("Phase 5.7.7 notification unavailable; no notification acknowledged")
             return status
         message = "\n".join([
             "AI Trading BTC | Phase 5.7.7 Portfolio Research",
@@ -53,7 +57,7 @@ def monitor_once(path: Path, *, line_alerts: bool = False) -> dict[str, Any]:
             f"Observed hours: {status.get('observed_hours', 'unknown')}",
             f"Latched breakers: {', '.join(health['halted']) or 'none'}",
         ])
-        LineMessagingNotifier(token, target).send_text(message)
+        notifier.send_text(message)
     if next_state != previous:
         _atomic_json(alert_path, next_state)
     return status
