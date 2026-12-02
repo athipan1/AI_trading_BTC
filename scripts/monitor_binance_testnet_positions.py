@@ -2,12 +2,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import time
 
 from app.execution.binance_testnet import BinanceTestnetBroker
 from app.monitoring.position_store import PositionStore
-from app.notifications.line_messaging import LineMessagingNotifier, format_level_hit_message
+from app.notifications.discord_webhook import NotificationDeliveryError, TextNotifier, select_notifier
+from app.notifications.line_messaging import (
+    LineMessagingError,
+    LineMessagingNotifier,
+    format_level_hit_message,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -20,20 +26,20 @@ def parse_args() -> argparse.Namespace:
 
 def build_services(
     args: argparse.Namespace,
-) -> tuple[BinanceTestnetBroker, LineMessagingNotifier, PositionStore]:
+) -> tuple[BinanceTestnetBroker, TextNotifier | None, PositionStore]:
     api_key = os.environ.get("BINANCE_TESTNET_API_KEY", "")
     api_secret = os.environ.get("BINANCE_TESTNET_API_SECRET", "")
     line_token = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN", "")
     line_target = os.environ.get("LINE_TARGET_ID", "")
     max_notional = float(os.environ.get("BINANCE_TESTNET_MAX_NOTIONAL_USDT", "25"))
     broker = BinanceTestnetBroker(api_key, api_secret, max_order_notional_usdt=max_notional)
-    notifier = LineMessagingNotifier(line_token, line_target)
+    notifier = select_notifier(lambda: LineMessagingNotifier(line_token, line_target))
     return broker, notifier, PositionStore(args.position_store)
 
 
 def check_once(
     broker: BinanceTestnetBroker,
-    notifier: LineMessagingNotifier,
+    notifier: TextNotifier | None,
     store: PositionStore,
 ) -> list[dict]:
     events: list[dict] = []
@@ -69,6 +75,9 @@ def check_once(
                 }
             )
 
+    if notifier is None:
+        return events
+
     for position in store.pending_notifications():
         if str(position.get("exit_mode", "")).lower() == "fixed_tp_sl":
             continue
@@ -93,7 +102,13 @@ def check_once(
             binance_open_orders=int(snapshot["open_orders_count"]),
             tracked_positions=tracked_positions,
         )
-        notifier.send_text(message)
+        try:
+            notifier.send_text(message)
+        except (NotificationDeliveryError, LineMessagingError, ValueError) as exc:
+            logging.getLogger(__name__).warning(
+                "Position notification not acknowledged: %s", type(exc).__name__
+            )
+            continue
         store.mark_notification_sent(str(position["order_id"]))
 
     return events
