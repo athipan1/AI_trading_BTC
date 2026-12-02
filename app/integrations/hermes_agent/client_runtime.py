@@ -141,8 +141,11 @@ def start(root: Path) -> bool:
                     cwd=repo, env=clean_environment(dict(os.environ)), stdin=subprocess.DEVNULL,
                     stdout=log, stderr=log, start_new_session=True, pass_fds=(fd,),
                 )
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
             state(root, "FAILED")
+            # Safe diagnostics: never print the exception message, argv or environment.
+            LOGGER.error("Managed startup failed: %s (errno=%s)", type(exc).__name__,
+                         exc.errno if isinstance(exc, OSError) else None)
             raise
         return True
     finally:

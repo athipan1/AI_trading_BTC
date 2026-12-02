@@ -20,6 +20,10 @@ commands, trading, promotion, approval, filesystem paths or shell access.
 Default disabled even if previous configuration exists. Managed launches are
 FREE_ONLY, ZDR required; no paid flag or arbitrary command is passed. Wrapper
 uses env -i; detached child uses the existing clean_environment allowlist.
+Phase 5.9.0.4.1 preserves only the known native Termux exec loader for the
+trusted launcher parent, captured before loading trading .env. The detached
+child still receives no LD_PRELOAD or LD_LIBRARY_PATH. Arbitrary loaders and
+lists are not accepted. This is a compatibility fix, not an OS sandbox.
 No Trading .env sourcing in the AI launcher. A fixed private lease held by the
 supervisor and the existing shared client lock prevent duplicate launches.
 No PID files or signals for managed lifecycle; stop removes a private run
@@ -72,3 +76,13 @@ idempotence. No need to reset credentials or data. Test full stack restart
 only during an intentional maintenance window. Native hardlink cases can
 skip on Android; metadata tests remain. CI uses mock APIs and offline
 subprocess tests, not real credentials or real provider calls.
+
+## Native Termux startup fix (5.9.0.4.1)
+
+The Android reproducer failed with PermissionError/errno 13 when the Python
+parent had no Termux exec loader, and passed with the known loader present.
+After CI and merge, update the checkout and reinstall aliases. If previously
+enabled but FAILED, use btc-ai-start (no credential reset or new opt-in).
+Confirm RUNNING, both locks active, FREE_ONLY and ZDR required; verify Discord
+and AI-only stop/start while trading processes stay unchanged. Linux CI cannot
+reproduce Android exec restrictions; the native-only offline probe skips there.
