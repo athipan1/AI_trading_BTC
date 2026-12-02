@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -284,3 +286,101 @@ def test_triggered_position_blocks_second_position_in_store(tmp_path) -> None:
 
     assert store.count_active(strategy_id="baseline") == 0
     assert len(store.unresolved_positions(strategy_id="baseline")) == 1
+
+
+class DynamicStrategy(FakeStrategy):
+    strategy_id = "triple_ema"
+    exit_mode = "close_below_ema50"
+
+    def analyze(self, candles: list[Any], symbol: str, timeframe: str) -> TradeSignal:
+        return super().analyze(candles, symbol, timeframe).model_copy(
+            update={"stop_loss": 98.0}
+        )
+
+
+@pytest.mark.parametrize("status", ["SL_HIT", "TP_HIT"])
+@pytest.mark.parametrize("action", [TradeAction.BUY, TradeAction.EXIT])
+def test_legacy_dynamic_trigger_blocks_execution_without_mutation(
+    tmp_path: Path, status: str, action: TradeAction,
+) -> None:
+    broker = FakeBroker()
+    trader = make_trader(tmp_path, broker=broker, strategy=DynamicStrategy(action))
+    trader.position_store.add_long_position(
+        order_id="legacy", symbol="BTC/USDT", entry_price=100.0,
+        quantity=0.1, take_profit=None, stop_loss=98.0,
+        strategy_id="triple_ema", exit_mode="close_below_ema50",
+    )
+    trader.position_store.mark_triggered("legacy", status, 97.0)
+    before = trader.position_store.path.read_bytes()
+
+    for _ in range(3):
+        result = trader.run_once()
+        assert result["event"] == "POSITION_RECONCILIATION_REQUIRED"
+        assert result["position_status"] == status
+        assert result["order_sent"] is False
+
+    assert broker.buy_calls == broker.sell_calls == 0
+    assert trader.position_store.path.read_bytes() == before
+    assert not trader.state_store.path.exists()
+
+
+def test_open_dynamic_exit_uses_strategy_and_sells_once(tmp_path: Path) -> None:
+    broker = FakeBroker()
+    trader = make_trader(tmp_path, broker=broker, strategy=DynamicStrategy(TradeAction.EXIT))
+    trader.position_store.add_long_position(
+        order_id="open-dynamic", symbol="BTC/USDT", entry_price=100.0,
+        quantity=0.1, take_profit=None, stop_loss=98.0,
+        strategy_id="triple_ema", exit_mode="close_below_ema50",
+    )
+    result = trader.run_once()
+    assert result["event"] == "POSITION_CLOSED"
+    assert result["reason"] == "EMA50_CLOSE_EXIT"
+    assert trader.run_once()["event"] == "WAIT_NEXT_CANDLE"
+    assert broker.sell_calls == 1 and broker.buy_calls == 0
+    assert trader.position_store.load()[0]["exit_order_id"] == "2001"
+
+
+def test_dynamic_reconciliation_block_keeps_baseline_independent(tmp_path: Path) -> None:
+    broker = FakeBroker()
+    dynamic = make_trader(tmp_path, broker=broker, strategy=DynamicStrategy(TradeAction.EXIT))
+    store = dynamic.position_store
+    store.add_long_position(
+        order_id="legacy", symbol="BTC/USDT", entry_price=100.0,
+        quantity=0.1, take_profit=None, stop_loss=98.0,
+        strategy_id="triple_ema", exit_mode="close_below_ema50",
+    )
+    store.mark_triggered("legacy", "SL_HIT", 97.0)
+    legacy = store.load()[0]
+    baseline = TestnetAutoTrader(
+        broker=broker, strategy=FakeStrategy(), risk_engine=RiskEngine(),
+        position_store=store, state_store=AutoTradeStateStore(tmp_path / "baseline.json"),
+        entry_notional_usdt=10, candle_limit=60,
+    )
+
+    assert dynamic.run_once()["event"] == "POSITION_RECONCILIATION_REQUIRED"
+    assert baseline.run_once()["event"] == "BUY_FILLED"
+    assert dynamic.run_once()["event"] == "POSITION_RECONCILIATION_REQUIRED"
+    assert broker.buy_calls == 1 and broker.sell_calls == 0
+    assert store.unresolved_positions(strategy_id="triple_ema") == [legacy]
+
+
+def test_legacy_dynamic_block_does_not_bypass_uncertain_attempt(tmp_path: Path) -> None:
+    broker = FakeBroker()
+    trader = make_trader(tmp_path, broker=broker, strategy=DynamicStrategy(TradeAction.EXIT))
+    trader.position_store.add_long_position(
+        order_id="legacy", symbol="BTC/USDT", entry_price=100.0,
+        quantity=0.1, take_profit=None, stop_loss=98.0,
+        strategy_id="triple_ema", exit_mode="close_below_ema50",
+    )
+    trader.position_store.mark_triggered("legacy", "SL_HIT", 97.0)
+    trader.state_store.begin_order_attempt(
+        action="SELL", symbol="BTC/USDT", reason="test", candle_ms=None,
+    )
+    before = trader.position_store.path.read_bytes()
+
+    with pytest.raises(AutoTradingHalted, match="unfinished order attempt"):
+        trader.run_once()
+
+    assert trader.state_store.load()["halted"] is True
+    assert broker.buy_calls == broker.sell_calls == 0
+    assert trader.position_store.path.read_bytes() == before

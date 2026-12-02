@@ -212,12 +212,19 @@ class PositionStore:
         return target
 
     def mark_triggered(self, order_id: str, event: str, hit_price: float) -> dict[str, Any]:
+        event = event.upper()
+        if event not in {"TP_HIT", "SL_HIT"}:
+            raise ValueError("invalid level-hit event")
         positions = self.load()
         target: dict[str, Any] | None = None
         for item in positions:
             if str(item.get("order_id")) != str(order_id):
                 continue
-            item["status"] = event.upper()
+            if item.get("status") == event:
+                return item  # Preserve the first alert and delivery acknowledgement.
+            if item.get("status") != "OPEN":
+                raise ValueError("cannot trigger a non-open position")
+            item["status"] = event
             item["hit_price"] = float(hit_price)
             item["triggered_at"] = self._now()
             item["notification_sent"] = False

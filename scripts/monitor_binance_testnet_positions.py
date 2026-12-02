@@ -42,6 +42,8 @@ def check_once(
     notifier: TextNotifier | None,
     store: PositionStore,
 ) -> list[dict]:
+    # Only explicitly opted-in standalone price alerts belong to this monitor.
+    # Engine-managed strategies own their exit lifecycle, including EMA close exits.
     events: list[dict] = []
     positions = store.load()
     prices: dict[str, float] = {}
@@ -49,9 +51,7 @@ def check_once(
     for position in positions:
         if position.get("status") != "OPEN":
             continue
-        if str(position.get("exit_mode", "")).lower() == "fixed_tp_sl":
-            # Exchange-side OCO + protection reconciliation are the source of truth.
-            # The legacy live-price monitor must never advance this lifecycle locally.
+        if str(position.get("exit_mode", "")).lower() != "software_tp_sl":
             continue
         symbol = str(position["symbol"])
         price = prices.setdefault(symbol, broker.current_price(symbol))
@@ -79,7 +79,7 @@ def check_once(
         return events
 
     for position in store.pending_notifications():
-        if str(position.get("exit_mode", "")).lower() == "fixed_tp_sl":
+        if str(position.get("exit_mode", "")).lower() != "software_tp_sl":
             continue
         symbol = str(position["symbol"])
         snapshot = broker.account_snapshot(symbol)
