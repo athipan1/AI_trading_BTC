@@ -7,6 +7,7 @@ from pathlib import Path
 
 from app.execution.binance_testnet import BinanceTestnetBroker
 from app.monitoring.position_store import PositionStore
+from app.notifications.discord_webhook import select_notifier
 from app.notifications.line_messaging import LineMessagingNotifier, format_open_order_message
 
 CONFIRMATION_TOKEN = "BINANCE_TESTNET"
@@ -85,7 +86,7 @@ def _enrich_buy_result(
     result["tracked_positions"] = tracked_positions
     result["tracking_status"] = "active"
 
-    notifier = _line_notifier_from_env()
+    notifier = select_notifier(_line_notifier_from_env)
     if notifier is None:
         result["line_notification"] = "not_configured"
         return
