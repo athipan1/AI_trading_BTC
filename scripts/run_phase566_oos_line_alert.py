@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import os
 
+from app.notifications.discord_webhook import select_notifier
 from app.notifications.line_messaging import LineMessagingNotifier
 from app.research.oos_line_alerts import (
     build_snapshot,
@@ -44,15 +45,16 @@ def main() -> int:
 
     token = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
     target_id = os.environ.get("LINE_TARGET_ID", "").strip()
-    if not token or not target_id:
-        print("Phase 5.6.6: LINE credentials not configured; alert skipped.")
+    notifier = select_notifier(
+        lambda: LineMessagingNotifier(token, target_id) if token and target_id else None
+    )
+    if notifier is None:
+        print("Phase 5.6.6: notification not configured; alert skipped.")
         return 0
-
-    notifier = LineMessagingNotifier(token, target_id)
     if changed:
         notifier.send_text(format_oos_line_message(snapshot))
         write_alert_state(args.state, snapshot)
-        print("Phase 5.6.6: OOS LINE alert sent and dedup state advanced.")
+        print("Phase 5.6.6: OOS notification sent and dedup state advanced.")
         return 0
 
     notifier.send_text(format_daily_heartbeat_message(snapshot, evidence_changed=False))

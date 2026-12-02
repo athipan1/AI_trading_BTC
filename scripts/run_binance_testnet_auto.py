@@ -16,6 +16,7 @@ from app.integrations.hermes3d.journal import Hermes3DEventJournal
 from app.monitoring.binance_fill_reconciler import BinanceSpotFillSource, PositionFillReconciler
 from app.monitoring.position_store import PositionStore
 from app.monitoring.trade_path_observer import TradePathObserver
+from app.notifications.discord_webhook import select_notifier
 from app.notifications.line_messaging import LineMessagingNotifier
 from app.risk.engine import RiskEngine
 from app.strategies.baseline import BaselineStrategy
@@ -102,7 +103,7 @@ def build_traders(args: argparse.Namespace) -> list[TestnetAutoTrader]:
         max_exit_notional_usdt=max_exit_notional,
     )
     require_line = _env_bool("BTC_TESTNET_AUTO_REQUIRE_LINE", True)
-    notifier = _line_notifier(require_line)
+    notifier = select_notifier(lambda: _line_notifier(require_line))
     risk_engine = RiskEngine(
         risk_per_trade_pct=float(os.environ.get("RISK_PER_TRADE_PCT", "0.005")),
         max_position_notional_pct=float(

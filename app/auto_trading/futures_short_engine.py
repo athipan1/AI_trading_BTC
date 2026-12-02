@@ -10,8 +10,8 @@ from app.execution.binance_futures_testnet import (
 )
 from app.models import TradeAction, TradeSignal
 from app.monitoring.position_store import PositionStore
+from app.notifications.discord_webhook import TextNotifier
 from app.notifications.line_messaging import (
-    LineMessagingNotifier,
     format_auto_exit_message,
     format_open_order_message,
 )
@@ -28,7 +28,7 @@ class FuturesShortAutoTrader:
         risk_engine: RiskEngine,
         position_store: PositionStore,
         state_store: AutoTradeStateStore,
-        notifier: LineMessagingNotifier | None,
+        notifier: TextNotifier | None,
         symbol: str = "BTC/USDT",
         timeframe: str = "1h",
         entry_notional_usdt: float = 55.0,

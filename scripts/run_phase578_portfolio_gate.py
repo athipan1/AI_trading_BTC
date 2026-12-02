@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from app.notifications.discord_webhook import select_notifier
 from app.notifications.line_messaging import LineMessagingNotifier
 from app.research.portfolio_promotion_gate import register, snapshot
 from scripts.run_phase574_monitor import _atomic_json, _monitor_lock, _read_state
@@ -43,10 +44,13 @@ def notify(ledger: Path, report: dict[str, Any]) -> None:
         return
     token = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
     target = os.environ.get("LINE_TARGET_ID", "").strip()
-    if not token or not target:
-        LOGGER.warning("LINE credentials missing; milestones not acknowledged")
+    notifier = select_notifier(
+        lambda: LineMessagingNotifier(token, target) if token and target else None
+    )
+    if notifier is None:
+        LOGGER.warning("Notification unavailable; milestones not acknowledged")
         return
-    LineMessagingNotifier(token, target).send_text("\n".join([
+    notifier.send_text("\n".join([
         "AI Trading BTC | Phase 5.7.8 Portfolio Gate",
         f"Milestones: {', '.join(pending)}",
         f"Gate: {report['state']}",

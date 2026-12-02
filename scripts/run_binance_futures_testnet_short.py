@@ -12,6 +12,7 @@ from app.integrations.hermes3d.journal import Hermes3DEventJournal
 from app.monitoring.binance_fill_reconciler import BinanceFuturesFillSource, PositionFillReconciler
 from app.monitoring.position_store import PositionStore
 from app.monitoring.trade_path_observer import TradePathObserver
+from app.notifications.discord_webhook import select_notifier
 from app.notifications.line_messaging import LineMessagingNotifier
 from app.risk.engine import RiskEngine
 from app.strategies.triple_ema_short import TripleEMAShortStrategy
@@ -87,7 +88,9 @@ def build_trader(args: argparse.Namespace) -> FuturesShortAutoTrader:
         ),
         min_reward_risk=float(os.environ.get("MIN_REWARD_RISK", "1.5")),
     )
-    notifier = _line_notifier(_env_bool("BTC_FUTURES_SHORT_REQUIRE_LINE", True))
+    notifier = select_notifier(
+        lambda: _line_notifier(_env_bool("BTC_FUTURES_SHORT_REQUIRE_LINE", True))
+    )
     return FuturesShortAutoTrader(
         broker=broker,
         strategy=TripleEMAShortStrategy(),
