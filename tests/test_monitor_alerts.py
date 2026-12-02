@@ -111,7 +111,7 @@ class StopHitBroker(FakeBroker):
         return 49_000.0
 
 
-def test_dynamic_exit_without_fixed_tp_can_trigger_stop_and_notify(tmp_path) -> None:
+def test_dynamic_exit_live_price_below_stop_does_not_trigger_or_notify(tmp_path) -> None:
     store = PositionStore(tmp_path / "positions.json")
     store.add_long_position(
         order_id="dynamic-2",
@@ -125,17 +125,29 @@ def test_dynamic_exit_without_fixed_tp_can_trigger_stop_and_notify(tmp_path) -> 
     )
     notifier = FakeNotifier()
 
-    events = check_once(StopHitBroker(), notifier, store)
+    assert check_once(StopHitBroker(), notifier, store) == []
+    assert check_once(FailIfCalledBroker(), notifier, store) == []
+    assert notifier.messages == []
+    assert store.load()[0]["status"] == "OPEN"
+    assert store.load()[0]["triggered_at"] is None
 
-    assert events == [
-        {
-            "order_id": "dynamic-2",
-            "symbol": "BTC/USDT",
-            "event": "SL_HIT",
-            "hit_price": 49_000.0,
-        }
-    ]
-    assert len(notifier.messages) == 1
-    assert "🛑 ถึง SL" in notifier.messages[0]
-    assert store.load()[0]["status"] == "SL_HIT"
 
+def test_legacy_triggered_ema_position_does_not_emit_exit_notification(tmp_path) -> None:
+    store = PositionStore(tmp_path / "positions.json")
+    store.add_long_position(
+        order_id="legacy-ema",
+        symbol="BTC/USDT",
+        entry_price=50_000,
+        quantity=0.0002,
+        take_profit=None,
+        stop_loss=49_500,
+        strategy_id="triple_ema",
+        exit_mode="close_below_ema50",
+    )
+    store.mark_triggered("legacy-ema", "SL_HIT", 49_000.0)
+    before = store.load()
+    notifier = FakeNotifier()
+
+    assert check_once(FailIfCalledBroker(), notifier, store) == []
+    assert notifier.messages == []
+    assert store.load() == before
