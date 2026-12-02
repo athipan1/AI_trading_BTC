@@ -21,6 +21,8 @@ from app.notifications.discord_webhook import (
 
 ALERT_CHANNEL_ENV = "BTC_HERMES_ALERT_CHANNEL_ID"
 VIEW_CHANNEL = 1 << 10
+SEND_MESSAGES = 1 << 11
+READ_MESSAGE_HISTORY = 1 << 16
 MAX_OVERWRITES = 1000
 
 
@@ -55,7 +57,9 @@ def _private_overwrites(channel: dict[str, Any], guild: str, user: str, bot: str
             if kind != 1 or target not in {user, bot}:
                 return False
             if target == bot:
-                bot_allowed = True
+                bot_allowed = bool(a & SEND_MESSAGES) and bool(d & READ_MESSAGE_HISTORY)
+                if a & READ_MESSAGE_HISTORY or d & SEND_MESSAGES:
+                    return False
     return everyone_denied and bot_allowed
 
 
@@ -93,7 +97,8 @@ class HermesDiscordNotifier:
                 channel = json_request(client, "GET", url, authorization)
                 if (
                     type(channel) is not dict or channel.get("id") != self._channel_id
-                    or channel.get("guild_id") != guild_id or channel.get("type") != 0
+                    or channel.get("guild_id") != guild_id
+                    or type(channel.get("type")) is not int or channel["type"] != 0
                     or not _private_overwrites(channel, guild_id, user_id, identity["id"])
                 ):
                     raise NotificationDeliveryError("private Discord alert channel not verified")

@@ -1,3 +1,4 @@
+import json
 from unittest.mock import Mock
 
 import httpx
@@ -30,11 +31,10 @@ def channel() -> dict:
 
 @pytest.fixture
 def mocked(monkeypatch: pytest.MonkeyPatch) -> tuple[list, dict, dict]:
-    import json
-
     calls = []
     remote_channel = channel()
     ack = {"id": MESSAGE, "channel_id": ALERT, "author": {"id": BOT}}
+
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         assert request.url.host == "discord.com"
@@ -51,6 +51,7 @@ def mocked(monkeypatch: pytest.MonkeyPatch) -> tuple[list, dict, dict]:
         return httpx.Response(200, json=ack)
 
     real_client = httpx.Client
+
     def factory(**kwargs: object) -> httpx.Client:
         assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
         return real_client(transport=httpx.MockTransport(handler), **kwargs)
@@ -160,3 +161,22 @@ def test_router_selects_hermes_without_network(monkeypatch: pytest.MonkeyPatch) 
     line = Mock()
     assert isinstance(select_notifier(line), hd.HermesDiscordNotifier)
     line.assert_not_called()
+
+
+@pytest.mark.parametrize("allow,deny", [
+    ("1024", "65536"), ("3072", "0"), ("68608", "65536"), ("3072", "67584"),
+])
+def test_bot_requires_send_and_explicit_history_deny(mocked: tuple, allow: str, deny: str) -> None:
+    calls, remote, _ = mocked
+    remote["permission_overwrites"][1].update(allow=allow, deny=deny)
+    with pytest.raises(NotificationDeliveryError):
+        hd.HermesDiscordNotifier(ALERT).send_text("test")
+    assert all(r.method == "GET" for r in calls)
+
+
+def test_command_allowlist_unchanged() -> None:
+    from app.integrations.hermes_agent.restricted_client import COMMANDS
+
+    assert COMMANDS == frozenset({
+        "!btc help", "!btc status", "!btc analyze", "!btc memory", "!btc propose", "!btc models",
+    })

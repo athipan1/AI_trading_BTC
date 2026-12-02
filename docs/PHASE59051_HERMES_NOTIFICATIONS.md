@@ -58,7 +58,8 @@ and reloading at a safe point. OFF explicitly disables notifications.
 No automatic fallback to LINE or webhook in HERMES_DISCORD mode.
 
 Each send checks bot identity, guild, channel type and explicit private
-overwrites before posting, suppresses mentions, and requires a matching
+overwrites (including explicit bot Send Messages allow and Read Message
+History deny) before posting, suppresses mentions, and requires a matching
 message acknowledgement. ACL changes between verification and posting
 cannot be made atomic. A synchronous send can delay a producer on network
 failure; no automatic retries or durable outbox. Existing later scheduled
