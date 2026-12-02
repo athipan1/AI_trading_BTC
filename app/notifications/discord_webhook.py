@@ -27,9 +27,28 @@ def notification_mode(env: Mapping[str, str] | None = None) -> str:
     """Keep existing installations on LINE until an explicit cutover."""
     values = os.environ if env is None else env
     mode = values.get(MODE_ENV, "LINE").strip().upper()
-    if mode not in {"LINE", "DISCORD", "OFF"}:
-        raise ValueError("BTC_NOTIFICATION_CHANNEL must be LINE, DISCORD or OFF")
+    if mode not in {"LINE", "DISCORD", "HERMES_DISCORD", "OFF"}:
+        raise ValueError("BTC_NOTIFICATION_CHANNEL must be LINE, DISCORD, HERMES_DISCORD or OFF")
     return mode
+
+
+def notification_payload(text: str) -> dict[str, Any]:
+    message = text.strip()
+    if not message:
+        raise ValueError("Notification must not be empty")
+    units = len(message.encode("utf-16-le")) // 2
+    if units > 5000:
+        raise ValueError("Notification exceeds 5000 UTF-16 units")
+    payload: dict[str, Any] = {"allowed_mentions": {"parse": []}}
+    if units <= 2000:
+        payload["content"] = message
+    else:
+        # One atomic request, not a series of partially delivered messages.
+        payload["embeds"] = [
+            {"description": message[start:start + 2000]}
+            for start in range(0, len(message), 2000)
+        ]
+    return payload
 
 
 class DiscordWebhookNotifier:
@@ -44,21 +63,7 @@ class DiscordWebhookNotifier:
         self._session = session
 
     def send_text(self, text: str) -> dict[str, Any]:
-        message = text.strip()
-        if not message:
-            raise ValueError("Notification must not be empty")
-        units = len(message.encode("utf-16-le")) // 2
-        if units > 5000:
-            raise ValueError("Notification exceeds 5000 UTF-16 units")
-        payload: dict[str, Any] = {"allowed_mentions": {"parse": []}}
-        if units <= 2000:
-            payload["content"] = message
-        else:
-            # One atomic request, not a series of partially delivered messages.
-            payload["embeds"] = [
-                {"description": message[start:start + 2000]}
-                for start in range(0, len(message), 2000)
-            ]
+        payload = notification_payload(text)
         try:
             response = self._session.post(
                 self._url,
@@ -100,6 +105,13 @@ def select_notifier(line_factory: Callable[[], TextNotifier | None]) -> TextNoti
         mode = notification_mode()
         if mode == "OFF":
             return None
+        if mode == "HERMES_DISCORD":
+            from app.notifications.hermes_discord import hermes_notifier_from_env
+
+            notifier = hermes_notifier_from_env()
+            if notifier is None:
+                logger.error("Hermes notifications unavailable: alert channel not configured")
+            return notifier
         if mode == "DISCORD":
             notifier = discord_notifier_from_env()
             if notifier is None:
