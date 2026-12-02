@@ -7,8 +7,8 @@ from app.execution.binance_spot_protection_guard import BinanceSpotProtectionGua
 from app.execution.binance_testnet import BinanceTestnetBroker
 from app.models import TradeAction, TradeSignal
 from app.monitoring.position_store import PositionStore
+from app.notifications.discord_webhook import TextNotifier
 from app.notifications.line_messaging import (
-    LineMessagingNotifier,
     format_auto_exit_message,
     format_open_order_message,
     format_signal_diagnostic_message,
@@ -27,7 +27,7 @@ class TestnetAutoTrader:
         risk_engine: RiskEngine,
         position_store: PositionStore,
         state_store: AutoTradeStateStore,
-        notifier: LineMessagingNotifier | None = None,
+        notifier: TextNotifier | None = None,
         symbol: str = "BTC/USDT",
         timeframe: str = "1h",
         entry_notional_usdt: float = 10.0,
