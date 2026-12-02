@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.notifications.discord_webhook import select_notifier
 from app.notifications.line_messaging import LineMessagingNotifier
 from app.research.candidate_v2_alerts import CandidateV2AlertPolicy
 from app.research.candidate_v2_integrity import CandidateV2IntegrityAuditor
@@ -115,14 +116,17 @@ def run_once(args: argparse.Namespace, *, now: datetime | None = None) -> dict[s
         elif kind is not None:
             token = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
             target = os.environ.get("LINE_TARGET_ID", "").strip()
-            if token and target:
-                # Never advance last_notified_at if LINE fails.
-                LineMessagingNotifier(token, target).send_text(
+            notifier = select_notifier(
+                lambda: LineMessagingNotifier(token, target) if token and target else None
+            )
+            if notifier is not None:
+                # Advance delivery state only after confirmed notification.
+                notifier.send_text(
                     CandidateV2AlertPolicy.message(health, kind)
                 )
                 _atomic_json(alert_path, pending)
             else:
-                LOGGER.warning("LINE not configured; %s notification not acknowledged", kind)
+                LOGGER.warning("Notification not configured; %s notification not acknowledged", kind)
     return health
 
 
