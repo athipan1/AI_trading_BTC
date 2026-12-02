@@ -111,7 +111,7 @@ class StopHitBroker(FakeBroker):
         return 49_000.0
 
 
-def test_dynamic_exit_without_fixed_tp_can_trigger_stop_and_notify(tmp_path) -> None:
+def test_dynamic_exit_below_intrabar_stop_does_not_advance_lifecycle(tmp_path) -> None:
     store = PositionStore(tmp_path / "positions.json")
     store.add_long_position(
         order_id="dynamic-2",
@@ -124,18 +124,37 @@ def test_dynamic_exit_without_fixed_tp_can_trigger_stop_and_notify(tmp_path) -> 
         exit_mode="close_below_ema50",
     )
     notifier = FakeNotifier()
+    before = store.path.read_bytes()
 
-    events = check_once(StopHitBroker(), notifier, store)
+    assert check_once(StopHitBroker(), notifier, store) == []
+    assert check_once(FailIfCalledBroker(), notifier, store) == []
+    assert notifier.messages == []
+    assert store.path.read_bytes() == before
 
-    assert events == [
-        {
-            "order_id": "dynamic-2",
-            "symbol": "BTC/USDT",
-            "event": "SL_HIT",
-            "hit_price": 49_000.0,
-        }
-    ]
-    assert len(notifier.messages) == 1
-    assert "🛑 ถึง SL" in notifier.messages[0]
-    assert store.load()[0]["status"] == "SL_HIT"
 
+def test_legacy_triggered_dynamic_position_is_not_rewritten_or_notified(tmp_path) -> None:
+    store = PositionStore(tmp_path / "positions.json")
+    store.add_long_position(
+        order_id="dynamic-3", symbol="BTC/USDT", entry_price=50_000,
+        quantity=0.0002, take_profit=None, stop_loss=49_500,
+        strategy_id="triple_ema", exit_mode="close_below_ema50",
+    )
+    store.mark_triggered("dynamic-3", "SL_HIT", 49_000)
+    before = store.path.read_bytes()
+    notifier = FakeNotifier()
+
+    assert check_once(FailIfCalledBroker(), notifier, store) == []
+    assert notifier.messages == []
+    assert store.path.read_bytes() == before
+
+
+def test_unknown_exit_mode_is_not_mutated(tmp_path) -> None:
+    store = PositionStore(tmp_path / "positions.json")
+    store.add_long_position(
+        order_id="unknown", symbol="BTC/USDT", entry_price=50_000,
+        quantity=0.0002, take_profit=None, stop_loss=49_500,
+        exit_mode="unknown_mode",
+    )
+    before = store.path.read_bytes()
+    assert check_once(FailIfCalledBroker(), FakeNotifier(), store) == []
+    assert store.path.read_bytes() == before

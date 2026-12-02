@@ -374,13 +374,33 @@ class TestnetAutoTrader:
 
     def run_once(self) -> dict[str, Any]:
         self.state_store.assert_ready()
+        position = self._active_position()
+        if (
+            position is not None
+            and self.exit_mode == "close_below_ema50"
+            and position.get("status") != "OPEN"
+        ):
+            # A legacy live-price alert is not an exchange exit or an EMA close signal.
+            # Do not reopen, sell, fabricate PnL, or consume a candle based on it.
+            # Return a strategy-scoped block so the independent baseline can still run.
+            return {
+                "event": "POSITION_RECONCILIATION_REQUIRED",
+                "strategy_id": self.strategy_id,
+                "symbol": self.symbol,
+                "timeframe": self.timeframe,
+                "position_status": position["status"],
+                "reconciliation_status": position.get("reconciliation_status"),
+                "entry_order_id": str(position["order_id"]),
+                "tracked_positions": self.position_store.count_active(),
+                "order_sent": False,
+            }
+
         candles = self.broker.fetch_closed_candles(
             self.symbol,
             interval=self.timeframe,
             limit=self.candle_limit,
         )
         candle_ms = candles[-1].timestamp_ms
-        position = self._active_position()
 
         if (
             position is not None
