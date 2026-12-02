@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
 from app.monitoring.position_store import PositionStore
 
 
@@ -87,11 +91,40 @@ def test_exchange_history_lost_refuses_position_with_recorded_exit(tmp_path) -> 
         exit_price=49_500,
     )
 
-    import pytest
-
     with pytest.raises(ValueError, match="CLOSED"):
         store.mark_exchange_history_lost(
             "123",
             reason="invalid orphan attempt",
             evidence={"proof": True},
         )
+
+
+def test_duplicate_trigger_preserves_first_observation_and_ack(tmp_path: Path) -> None:
+    store = PositionStore(tmp_path / "positions.json")
+    store.add_long_position(
+        order_id="1", symbol="BTC/USDT", entry_price=100,
+        quantity=0.1, take_profit=110, stop_loss=90,
+    )
+    store.mark_triggered("1", "SL_HIT", 89)
+    store.mark_notification_sent("1")
+    before = store.path.read_bytes()
+    assert store.mark_triggered("1", "SL_HIT", 88)["hit_price"] == 89
+    assert store.path.read_bytes() == before
+    with pytest.raises(ValueError, match="non-open"):
+        store.mark_triggered("1", "TP_HIT", 110)
+    assert store.path.read_bytes() == before
+
+
+def test_closed_position_cannot_be_retriggered(tmp_path: Path) -> None:
+    store = PositionStore(tmp_path / "positions.json")
+    store.add_long_position(
+        order_id="1", symbol="BTC/USDT", entry_price=100,
+        quantity=0.1, take_profit=110, stop_loss=90,
+    )
+    store.mark_closed("1", exit_order_id="2", exit_reason="SL_HIT", exit_price=89)
+    before = store.path.read_bytes()
+    with pytest.raises(ValueError, match="non-open"):
+        store.mark_triggered("1", "SL_HIT", 88)
+    with pytest.raises(ValueError, match="invalid level-hit"):
+        store.mark_triggered("1", "OPEN", 100)
+    assert store.path.read_bytes() == before
