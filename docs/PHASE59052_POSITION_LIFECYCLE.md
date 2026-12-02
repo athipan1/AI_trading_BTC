@@ -62,3 +62,12 @@ Verify the new event, absence of repeated stop update errors and no order
 submission for the legacy record before attempting recovery. Notification
 cutover remains pending until actual exchange reconciliation and safe
 runtime reload. CI uses fakes; native Termux and exchange audit are required.
+
+## CI acceptance gate
+
+Require successful Python/Ruff and Hermes3D build jobs from CI, plus the
+Hermes Agent Bridge job, for the exact latest PR head before merging.
+GitHub's Ready to merge indicator only establishes mergeability; an absent
+check run is not a passing check. Inspect Actions for that head SHA and
+keep the PR open if the workflows have not started or any job fails.
+Do not change workflow permissions or skip security tests to unblock CI.
