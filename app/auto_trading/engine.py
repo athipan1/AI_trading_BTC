@@ -351,6 +351,8 @@ class TestnetAutoTrader:
             except (TypeError, ValueError):
                 fill_confirmed = False
             if not fill_confirmed:
+                if order_id is not None:
+                    self.state_store.mark_order_acknowledged(str(order_id))
                 error = RuntimeError("Binance Testnet SELL has no confirmed full fill")
                 self.state_store.mark_order_uncertain(error)
                 raise AutoTradingHalted(str(error))
