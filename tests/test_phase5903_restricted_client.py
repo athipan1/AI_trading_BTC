@@ -14,6 +14,7 @@ from app.integrations.hermes_agent.restricted_client import (
     ResearchClient,
     authorized_command,
     new_commands,
+    poll,
 )
 from app.integrations.hermes_agent.restricted_config import CONFIG_NAME, RestrictedConfig, load_config
 from app.integrations.hermes_agent.restricted_gateway import RestrictedGateway
@@ -247,3 +248,39 @@ def test_router_client_local_report_and_cached_status(cfg: RestrictedConfig, tmp
         assert "NO_ELIGIBLE_MODEL" in app.respond("!btc models", now=1)
         assert len(seen) == 2
         assert not (tmp_path / "approval.sqlite3").exists()
+
+
+
+def test_poll_stop_before_network(
+    cfg: RestrictedConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def forbidden() -> None:
+        raise AssertionError("stop requested before startup: no network")
+
+    monkeypatch.setattr("app.integrations.hermes_agent.restricted_client.new_client", forbidden)
+    poll(tmp_path, cfg, should_stop=lambda: True)
+
+
+def test_poll_stop_after_initial_fetch(
+    cfg: RestrictedConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+    stopped = [False]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.method == "GET"
+        seen.append(str(req.url))
+        if str(req.url).endswith("/messages?limit=20"):
+            stopped[0] = True
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json={
+            "id": cfg.channel_id, "guild_id": cfg.guild_id, "type": 0,
+        })
+
+    monkeypatch.setattr(
+        "app.integrations.hermes_agent.restricted_client.new_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    health: list[str] = []
+    poll(tmp_path, cfg, should_stop=lambda: stopped[0], on_health=health.append)
+    assert len(seen) == 2 and not health

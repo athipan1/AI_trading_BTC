@@ -12,6 +12,7 @@ import logging
 import os
 import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 
 from app.integrations.hermes_agent.model_router import SecureModelRouter
@@ -23,6 +24,7 @@ from app.integrations.hermes_agent.restricted_transport import (
     RemoteError,
     new_client,
 )
+from app.integrations.hermes_agent.runtime_lock import private_fd
 from app.integrations.hermes_agent.secure_policy import private_root
 
 LOGGER = logging.getLogger(__name__)
@@ -159,10 +161,16 @@ def new_commands(
     return cursor, commands
 
 
-def poll(root: Path, cfg: RestrictedConfig, *, allow_paid: bool = False) -> None:
-    # Foreground operator process only; single instance and no auto-start via btc-start yet.
-    with (root / "restricted-client.lock").open("a+b") as lock:
+def poll(
+    root: Path, cfg: RestrictedConfig, *, allow_paid: bool = False,
+    should_stop: Callable[[], bool] | None = None,
+    on_health: Callable[[str], None] | None = None,
+) -> None:
+    # Manual and managed clients share the same exclusive lock.
+    with os.fdopen(private_fd(root / "restricted-client.lock"), "a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if should_stop is not None and should_stop():
+            return
         with new_client() as client:
             discord = DiscordREST(client, cfg)
             router = SecureModelRouter(client, cfg, allow_paid=allow_paid)
@@ -171,22 +179,40 @@ def poll(root: Path, cfg: RestrictedConfig, *, allow_paid: bool = False) -> None
             # Ignore all existing messages on launch, even if still fresh.
             cursor = max((message_id(row) for row in discord.recent()), default=0)
             cursor = max(cursor, ((int(time.time() * 1000) - DISCORD_EPOCH_MS) << 22) | ((1 << 22) - 1))
+            if should_stop is not None and should_stop():
+                return
             LOGGER.info("Restricted Discord client ready")
-            while True:
+            if on_health is not None:
+                on_health("RUNNING")
+            while should_stop is None or not should_stop():
                 delay = 5
                 try:
                     cursor, commands = new_commands(discord.recent(), cfg, cursor, time.time())
                     # Advance cursor before side effects; never retry a failed send or paid request.
                     for command in commands:
+                        if should_stop is not None and should_stop():
+                            return
                         discord.verify_channel()
+                        if should_stop is not None and should_stop():
+                            return
                         reply = research.respond(command, now=time.monotonic())
+                        if should_stop is not None and should_stop():
+                            return
                         discord.send(reply)
+                    if on_health is not None:
+                        on_health("RUNNING")
                 except RemoteError as exc:
                     LOGGER.warning("Restricted remote request failed")
                     if exc.code in (401, 403, 404):
                         raise
                     delay = 60
-                time.sleep(delay)
+                    if on_health is not None:
+                        on_health("DEGRADED")
+                deadline = time.monotonic() + delay
+                while time.monotonic() < deadline:
+                    if should_stop is not None and should_stop():
+                        return
+                    time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
 
 
 def main() -> int:

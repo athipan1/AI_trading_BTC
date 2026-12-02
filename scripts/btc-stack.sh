@@ -30,7 +30,9 @@ usage() {
 Usage: btc-stack <start|stop|restart|status|logs|doctor|office-start|office-stop|office-restart|office-status|office-rebuild>
 
 The installed aliases btc-start, btc-stop, btc-status, btc-logs and
-btc-office-* select the matching command automatically. Docker Compose is
+btc-office-* and btc-ai-* select the matching command automatically.
+Managed restricted AI is opt-in and supported on the native Termux backend.
+AI commands: ai-enable|ai-disable|ai-start|ai-stop|ai-restart|ai-status. Docker Compose is
 preferred on Linux/VPS. Existing Termux installations fall back to the
 native/proot runtime.
 EOF
@@ -374,6 +376,20 @@ termux_agent_exporter() {
   }
 }
 
+# Never route the AI client through start_native (loads trading .env).
+# This host-side trusted lifecycle has no full Hermes or paid-mode launch.
+termux_restricted_client() {
+  (cd "$REPO_ROOT" && env -i HOME="$HOME" PATH="$PATH" PREFIX="${PREFIX:-}" \
+    TMPDIR="${TMPDIR:-/tmp}" ANDROID_ROOT="${ANDROID_ROOT:-/system}" \
+    ANDROID_DATA="${ANDROID_DATA:-/data}" python -m app.integrations.hermes_agent.client_runtime "$1")
+}
+
+termux_restricted_optional() {
+  if ! termux_restricted_client "$1"; then
+    echo "hermes-restricted: lifecycle $1 incomplete (trading unaffected)" >&2
+  fi
+}
+
 termux_start() {
   load_env
   require_env
@@ -388,12 +404,14 @@ termux_start() {
   termux_start_research_scheduler
   termux_start_hermes
   termux_agent_exporter start
+  termux_restricted_optional start
 
   sleep 3
   termux_status
 }
 
 termux_stop() {
+  termux_restricted_optional stop
   termux_agent_exporter stop
   mkdir -p "$PID_DIR"
   local name pid_file pid
@@ -425,6 +443,7 @@ termux_status() {
     echo "hermes3d-office: STOPPED"
   fi
   termux_agent_exporter status
+  termux_restricted_optional status
   printf 'runtime: '
   curl -fsS --max-time 3 http://127.0.0.1:8000/health 2>/dev/null || echo "DOWN"
   printf '\noffice: '
@@ -462,6 +481,13 @@ COMMAND="${1:-}"
 case "$(basename "$0")" in
   btc-start) COMMAND=start ;;
   btc-stop) COMMAND=stop ;;
+  btc-restart) COMMAND=restart ;;
+  btc-ai-enable) COMMAND=ai-enable ;;
+  btc-ai-disable) COMMAND=ai-disable ;;
+  btc-ai-start) COMMAND=ai-start ;;
+  btc-ai-stop) COMMAND=ai-stop ;;
+  btc-ai-restart) COMMAND=ai-restart ;;
+  btc-ai-status) COMMAND=ai-status ;;
   btc-status) COMMAND=status ;;
   btc-logs) COMMAND=logs ;;
   btc-office-start) COMMAND=office-start ;;
@@ -486,6 +512,13 @@ case "$BACKEND:$COMMAND" in
   docker:office-restart) docker_office_stop; docker_office_start ;;
   docker:office-status) docker_office_status ;;
   docker:office-rebuild) docker_office_rebuild ;;
+  docker:ai-*) echo "Managed AI is not supported on the Docker backend in this phase." >&2; exit 2 ;;
+  termux:ai-enable) termux_restricted_client enable ;;
+  termux:ai-disable) termux_restricted_client disable ;;
+  termux:ai-start) termux_restricted_client start ;;
+  termux:ai-stop) termux_restricted_client stop ;;
+  termux:ai-restart) termux_restricted_client restart ;;
+  termux:ai-status) termux_restricted_client status ;;
   termux:start) termux_start ;;
   termux:stop) termux_stop ;;
   termux:restart) termux_stop; termux_start ;;
