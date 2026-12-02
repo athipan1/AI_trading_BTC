@@ -8,6 +8,7 @@ from app.notifications.discord_webhook import (
     NotificationDeliveryError,
     discord_notifier_from_env,
     notification_mode,
+    select_notifier,
 )
 
 URL = "https://discord.com/api/webhooks/123/test_token"
@@ -79,3 +80,27 @@ def test_missing_ack_and_secret_free_error() -> None:
     with pytest.raises(NotificationDeliveryError) as exc:
         notifier.send_text("test")
     assert URL not in str(exc.value)
+
+
+@pytest.mark.parametrize("mode", ["DISCORD", "OFF", "invalid"])
+def test_new_modes_never_invoke_line(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    monkeypatch.setenv("BTC_NOTIFICATION_CHANNEL", mode)
+    monkeypatch.delenv("BTC_DISCORD_ALERT_WEBHOOK_URL", raising=False)
+    factory = Mock(side_effect=AssertionError("LINE must not be called"))
+    assert select_notifier(factory) is None
+    factory.assert_not_called()
+
+
+def test_discord_route_ignores_line_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BTC_NOTIFICATION_CHANNEL", "DISCORD")
+    monkeypatch.setenv("BTC_DISCORD_ALERT_WEBHOOK_URL", URL)
+    factory = Mock(side_effect=AssertionError("LINE must not be called"))
+    assert isinstance(select_notifier(factory), DiscordWebhookNotifier)
+    factory.assert_not_called()
+
+
+def test_legacy_route_preserves_factory(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BTC_NOTIFICATION_CHANNEL", raising=False)
+    factory = Mock()
+    assert select_notifier(factory) is factory.return_value
+    factory.assert_called_once_with()
