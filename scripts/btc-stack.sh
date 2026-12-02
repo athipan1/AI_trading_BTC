@@ -376,12 +376,32 @@ termux_agent_exporter() {
   }
 }
 
+# Capture only the known native Termux exec loader before load_env can run.
+# Android may deny execve from a Python parent without this library loaded.
+# Never forward arbitrary LD_PRELOAD, LD_LIBRARY_PATH, or the trading environment.
+termux_ai_loader() {
+  case "$1:$2" in
+    /data/data/com.termux/files/usr:/data/data/com.termux/files/usr/lib/libtermux-exec.so|\
+    /data/data/com.termux/files/usr:/data/data/com.termux/files/usr/lib/libtermux-exec-ld-preload.so)
+      printf '%s' "$2"
+      ;;
+  esac
+}
+
+TERMUX_AI_PARENT_LOADER="$(termux_ai_loader "${PREFIX:-}" "${LD_PRELOAD:-}")"
+readonly TERMUX_AI_PARENT_LOADER
+
 # Never route the AI client through start_native (loads trading .env).
 # This host-side trusted lifecycle has no full Hermes or paid-mode launch.
 termux_restricted_client() {
+  local loader_env=()
+  if [[ -n "$TERMUX_AI_PARENT_LOADER" && -f "$TERMUX_AI_PARENT_LOADER" && -r "$TERMUX_AI_PARENT_LOADER" ]]; then
+    loader_env=("LD_PRELOAD=$TERMUX_AI_PARENT_LOADER")
+  fi
   (cd "$REPO_ROOT" && env -i HOME="$HOME" PATH="$PATH" PREFIX="${PREFIX:-}" \
     TMPDIR="${TMPDIR:-/tmp}" ANDROID_ROOT="${ANDROID_ROOT:-/system}" \
-    ANDROID_DATA="${ANDROID_DATA:-/data}" python -m app.integrations.hermes_agent.client_runtime "$1")
+    ANDROID_DATA="${ANDROID_DATA:-/data}" "${loader_env[@]}" \
+    python -m app.integrations.hermes_agent.client_runtime "$1")
 }
 
 termux_restricted_optional() {

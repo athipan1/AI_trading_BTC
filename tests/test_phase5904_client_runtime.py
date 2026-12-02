@@ -73,6 +73,7 @@ def test_real_child_inherits_lease_clean_env_and_cooperative_stop(
         assert "--allow-configured-paid" not in args
         env = kwargs["env"]
         assert SECRET not in json.dumps(env)
+        assert "LD_PRELOAD" not in env and "LD_LIBRARY_PATH" not in env
         fd = kwargs["pass_fds"][0]
         child = real_popen([
             sys.executable, "-c",
@@ -246,3 +247,71 @@ def test_invalid_config_fails_without_spawn(root: Path, monkeypatch: pytest.Monk
         rt.start(root)
     assert rt.status(root)["restricted_client"] == "FAILED"
     assert not lock_busy(root / rt.LEASE)
+
+
+
+@pytest.mark.parametrize("prefix,preload,accepted", [
+    ("/data/data/com.termux/files/usr", "libtermux-exec.so", True),
+    ("/data/data/com.termux/files/usr", "libtermux-exec-ld-preload.so", True),
+    ("/data/data/com.termux/files/usr", "libevil.so", False),
+    ("/tmp/other", "libtermux-exec.so", False),
+    ("/data/data/com.termux/files/usr", "libtermux-exec.so:/tmp/evil.so", False),
+    ("/data/data/com.termux/files/usr", "libtermux-exec.so /tmp/evil.so", False),
+    ("/data/data/com.termux/files/usr", "../lib/libtermux-exec.so", False),
+    ("/data/data/com.termux/files/usr", "", False),
+])
+def test_termux_parent_loader_exact_allowlist(prefix: str, preload: str, accepted: bool) -> None:
+    script = (REPO / "scripts/btc-stack.sh").read_text(encoding="utf-8")
+    helper = "termux_ai_loader() {" + script.split("termux_ai_loader() {", 1)[1].split("\n}", 1)[0] + "\n}"
+    value = f"{prefix}/lib/{preload}" if preload else ""
+    result = subprocess.run(
+        ["bash", "-c", helper + '\ntermux_ai_loader "$1" "$2"', "probe", prefix, value],
+        capture_output=True, text=True, check=True,
+    )
+    assert result.stdout == (value if accepted else "")
+
+
+def test_termux_parent_loader_actual_dispatch(tmp_path: Path) -> None:
+    prefix = "/data/data/com.termux/files/usr"
+    preload = os.environ.get("LD_PRELOAD", "")
+    if os.environ.get("PREFIX") != prefix or preload not in {
+        f"{prefix}/lib/libtermux-exec.so", f"{prefix}/lib/libtermux-exec-ld-preload.so",
+    } or not Path(preload).is_file():
+        pytest.skip("requires native Termux with known exec loader")
+    # Exercise the actual shell entry point and parent environment, with no
+    # network, no real credentials, and no managed runtime state changes.
+    python = tmp_path / "python"
+    python.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys, subprocess\n"
+        f"assert os.environ.get('LD_PRELOAD') == {preload!r}\n"
+        "assert 'BINANCE_TESTNET_API_SECRET' not in os.environ\n"
+        "assert 'PYTHONPATH' not in os.environ\n"
+        "from tempfile import TemporaryFile\n"
+        "with TemporaryFile() as f:\n"
+        "    env = {k: v for k, v in os.environ.items() if k != 'LD_PRELOAD'}\n"
+        "    subprocess.run([sys.executable, '-c', 'pass'], env=env,\n"
+        "                   pass_fds=(f.fileno(),), start_new_session=True, check=True)\n"
+        "print('PARENT_EXEC_PASS')\n",
+        encoding="utf-8",
+    )
+    python.chmod(0o700)
+    result = subprocess.run(
+        ["bash", str(REPO / "scripts/btc-stack.sh"), "ai-status"],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}",
+             "BTC_STACK_BACKEND": "termux", "BINANCE_TESTNET_API_SECRET": SECRET, "PYTHONPATH": SECRET},
+        capture_output=True, text=True, check=True, timeout=15,
+    )
+    assert result.stdout.strip() == "PARENT_EXEC_PASS"
+
+
+
+def test_child_environment_never_inherits_loader_or_secrets() -> None:
+    # Do not modify the actual loader of the native Termux test parent.
+    source = {
+        "HOME": "/home/operator", "PREFIX": "/data/data/com.termux/files/usr",
+        "LD_PRELOAD": "/data/data/com.termux/files/usr/lib/libtermux-exec.so",
+        "LD_LIBRARY_PATH": SECRET, "BINANCE_TESTNET_API_SECRET": SECRET,
+        "DISCORD_BOT_TOKEN": SECRET, "OPENROUTER_API_KEY": SECRET,
+    }
+    assert rt.clean_environment(source) == {"HOME": source["HOME"], "PREFIX": source["PREFIX"]}
