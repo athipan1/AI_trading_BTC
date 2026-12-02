@@ -63,8 +63,6 @@ def test_real_child_inherits_lease_clean_env_and_cooperative_stop(
     monkeypatch.setenv("BINANCE_TESTNET_API_SECRET", SECRET)
     monkeypatch.setenv("OPENROUTER_API_KEY", SECRET)
     monkeypatch.setenv("PYTHONPATH", SECRET)
-    monkeypatch.setenv("LD_PRELOAD", SECRET)
-    monkeypatch.setenv("LD_LIBRARY_PATH", SECRET)
     real_popen = subprocess.Popen
     children: list[subprocess.Popen] = []
     seen: list[dict] = []
@@ -305,3 +303,15 @@ def test_termux_parent_loader_actual_dispatch(tmp_path: Path) -> None:
         capture_output=True, text=True, check=True, timeout=15,
     )
     assert result.stdout.strip() == "PARENT_EXEC_PASS"
+
+
+
+def test_child_environment_never_inherits_loader_or_secrets() -> None:
+    # Do not modify the actual loader of the native Termux test parent.
+    source = {
+        "HOME": "/home/operator", "PREFIX": "/data/data/com.termux/files/usr",
+        "LD_PRELOAD": "/data/data/com.termux/files/usr/lib/libtermux-exec.so",
+        "LD_LIBRARY_PATH": SECRET, "BINANCE_TESTNET_API_SECRET": SECRET,
+        "DISCORD_BOT_TOKEN": SECRET, "OPENROUTER_API_KEY": SECRET,
+    }
+    assert rt.clean_environment(source) == {"HOME": source["HOME"], "PREFIX": source["PREFIX"]}
