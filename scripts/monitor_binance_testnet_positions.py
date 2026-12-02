@@ -37,6 +37,14 @@ def build_services(
     return broker, notifier, PositionStore(args.position_store)
 
 
+def _engine_managed_exit(position: dict) -> bool:
+    return (
+        str(position.get("exit_mode", "")).lower()
+        in {"fixed_tp_sl", "close_below_ema50"}
+        or str(position.get("strategy_id", "")).lower() == "triple_ema"
+    )
+
+
 def check_once(
     broker: BinanceTestnetBroker,
     notifier: TextNotifier | None,
@@ -49,9 +57,9 @@ def check_once(
     for position in positions:
         if position.get("status") != "OPEN":
             continue
-        if str(position.get("exit_mode", "")).lower() == "fixed_tp_sl":
-            # Exchange-side OCO + protection reconciliation are the source of truth.
-            # The legacy live-price monitor must never advance this lifecycle locally.
+        if _engine_managed_exit(position):
+            # OCO reconciliation and the closed-candle EMA engine own execution.
+            # A live-price touch is not an executed exit.
             continue
         symbol = str(position["symbol"])
         price = prices.setdefault(symbol, broker.current_price(symbol))
@@ -79,7 +87,8 @@ def check_once(
         return events
 
     for position in store.pending_notifications():
-        if str(position.get("exit_mode", "")).lower() == "fixed_tp_sl":
+        if _engine_managed_exit(position):
+            # Do not send a legacy exit alert for unresolved engine positions.
             continue
         symbol = str(position["symbol"])
         snapshot = broker.account_snapshot(symbol)

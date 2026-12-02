@@ -284,3 +284,109 @@ def test_triggered_position_blocks_second_position_in_store(tmp_path) -> None:
 
     assert store.count_active(strategy_id="baseline") == 0
     assert len(store.unresolved_positions(strategy_id="baseline")) == 1
+
+
+class FakeEMAStrategy(FakeStrategy):
+    strategy_id = "triple_ema"
+    exit_mode = "close_below_ema50"
+
+
+@pytest.mark.parametrize("status", ["SL_HIT", "TP_HIT"])
+def test_triggered_ema_requires_reconciliation_without_repeated_errors(
+    tmp_path, status: str,
+) -> None:
+    broker = FakeBroker()
+    notifier = FakeNotifier()
+    strategy = FakeEMAStrategy()
+    trader = make_trader(tmp_path, broker=broker, strategy=strategy, notifier=notifier)
+    trader.position_store.add_long_position(
+        order_id="legacy-ema",
+        symbol="BTC/USDT",
+        entry_price=100.0,
+        quantity=0.1,
+        take_profit=None,
+        stop_loss=98.0,
+        strategy_id="triple_ema",
+        exit_mode="close_below_ema50",
+    )
+    trader.position_store.mark_triggered("legacy-ema", status, 97.0)
+    before = trader.position_store.load()
+
+    for _ in range(250):
+        result = trader.run_once()
+        assert result["event"] == "POSITION_RECONCILIATION_REQUIRED"
+        assert result["tracked_positions"] == 1
+    strategy.action = TradeAction.EXIT
+    assert trader.run_once()["event"] == "POSITION_RECONCILIATION_REQUIRED"
+    assert trader.position_store.load() == before
+    assert broker.buy_calls == broker.sell_calls == 0
+    assert notifier.messages == []
+    assert trader.state_store.load()["order_attempt"] is None
+
+
+def test_open_ema_position_still_updates_stop_on_closed_candle(tmp_path) -> None:
+    broker = FakeBroker()
+    trader = make_trader(tmp_path, broker=broker, strategy=FakeEMAStrategy())
+    trader.position_store.add_long_position(
+        order_id="ema-open",
+        symbol="BTC/USDT",
+        entry_price=100.0,
+        quantity=0.1,
+        take_profit=None,
+        stop_loss=97.0,
+        strategy_id="triple_ema",
+        exit_mode="close_below_ema50",
+    )
+
+    result = trader.run_once()
+
+    assert result["event"] == "POSITION_HELD"
+    assert trader.position_store.load()[0]["stop_loss"] == 98.0
+    assert broker.buy_calls == broker.sell_calls == 0
+
+
+class PartialSellBroker(FakeBroker):
+    def place_market_sell_quantity(self, symbol, quantity):
+        order = super().place_market_sell_quantity(symbol, quantity)
+        order["status"] = "PARTIALLY_FILLED"
+        order["filled"] = quantity / 2
+        return order
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_ema_exit_requires_filled_sell_and_never_retries_uncertain_order(
+    tmp_path, partial: bool,
+) -> None:
+    broker = PartialSellBroker() if partial else FakeBroker()
+    trader = make_trader(tmp_path, broker=broker, strategy=FakeEMAStrategy(TradeAction.EXIT))
+    trader.position_store.add_long_position(
+        order_id="ema-open",
+        symbol="BTC/USDT",
+        entry_price=100.0,
+        quantity=0.1,
+        take_profit=None,
+        stop_loss=98.0,
+        strategy_id="triple_ema",
+        exit_mode="close_below_ema50",
+    )
+
+    if partial:
+        with pytest.raises(AutoTradingHalted, match="no confirmed full fill"):
+            trader.run_once()
+        with pytest.raises(AutoTradingHalted):
+            trader.run_once()
+        position = trader.position_store.load()[0]
+        assert position["status"] == "OPEN"
+        assert position["exit_order_id"] is None
+        assert position["gross_realized_pnl"] is None
+        assert trader.state_store.load()["order_attempt"]["status"] == "UNCERTAIN"
+        assert trader.state_store.load()["order_attempt"]["order_id"] == "2001"
+    else:
+        result = trader.run_once()
+        assert result["event"] == "POSITION_CLOSED"
+        assert result["reason"] == "EMA50_CLOSE_EXIT"
+        assert trader.position_store.load()[0]["exit_order_id"] == "2001"
+        assert trader.run_once()["event"] == "WAIT_NEXT_CANDLE"
+
+    assert broker.sell_calls == 1
+    assert broker.buy_calls == 0

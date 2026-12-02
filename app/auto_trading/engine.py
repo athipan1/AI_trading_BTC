@@ -338,6 +338,24 @@ class TestnetAutoTrader:
 
         order_id = order.get("order_id")
         exit_price = order.get("average")
+        if self.exit_mode == "close_below_ema50":
+            # An acknowledged but unfilled/partially filled order is not a close.
+            # The existing uncertain-attempt state prevents a duplicate SELL.
+            try:
+                fill_confirmed = (
+                    str(order.get("status", "")).upper() == "FILLED"
+                    and str(order.get("side", "")).lower() == "sell"
+                    and 0 < float(order.get("filled") or 0) < float("inf")
+                    and 0 < float(exit_price or 0) < float("inf")
+                )
+            except (TypeError, ValueError):
+                fill_confirmed = False
+            if not fill_confirmed:
+                if order_id is not None:
+                    self.state_store.mark_order_acknowledged(str(order_id))
+                error = RuntimeError("Binance Testnet SELL has no confirmed full fill")
+                self.state_store.mark_order_uncertain(error)
+                raise AutoTradingHalted(str(error))
         if order_id is None or not exit_price:
             error = RuntimeError("Binance Testnet SELL acknowledgement is missing fill data")
             self.state_store.mark_order_uncertain(error)
@@ -381,6 +399,29 @@ class TestnetAutoTrader:
         )
         candle_ms = candles[-1].timestamp_ms
         position = self._active_position()
+
+        # Legacy price monitors could mark a dynamic position as triggered
+        # without executing a SELL. Keep its slot reserved until an operator
+        # reconciles exchange evidence; never update its stop or infer a fill.
+        if (
+            position is not None
+            and self.exit_mode == "close_below_ema50"
+            and position.get("status") in {"SL_HIT", "TP_HIT"}
+        ):
+            return {
+                "event": "POSITION_RECONCILIATION_REQUIRED",
+                "strategy_id": self.strategy_id,
+                "symbol": self.symbol,
+                "timeframe": self.timeframe,
+                "candle_ms": candle_ms,
+                "position": position,
+                "reason": "legacy level trigger without confirmed exchange exit",
+                "tracked_positions": len(
+                    self.position_store.unresolved_positions(
+                        self.symbol, strategy_id=self.strategy_id
+                    )
+                ),
+            }
 
         if (
             position is not None
