@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
 import requests
@@ -90,3 +91,21 @@ def discord_notifier_from_env(
         return None
     url = values.get(WEBHOOK_ENV, "").strip()
     return DiscordWebhookNotifier(url) if url else None
+
+
+def select_notifier(line_factory: Callable[[], TextNotifier | None]) -> TextNotifier | None:
+    """Route explicitly; never silently fall back to LINE after cutover."""
+    logger = logging.getLogger(__name__)
+    try:
+        mode = notification_mode()
+        if mode == "OFF":
+            return None
+        if mode == "DISCORD":
+            notifier = discord_notifier_from_env()
+            if notifier is None:
+                logger.error("Discord notifications unavailable: webhook not configured")
+            return notifier
+    except ValueError:
+        logger.error("Notification configuration invalid; no notification sent")
+        return None
+    return line_factory()
