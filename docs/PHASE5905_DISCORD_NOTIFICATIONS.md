@@ -10,4 +10,10 @@ Depends on PR #131 acceptance before runtime deployment. This initial adapter is
 - Test missing credentials, invalid URLs, webhook rate limits, timeout, no duplicate processes and no LINE calls in Discord mode. Exercise a synthetic alert before any trading or research data is sent.
 - Only remove/revoke LINE credentials after all callers work in Discord mode and actual Termux/Discord acceptance is complete. No OOS reset and no change to FREE_ONLY/ZDR.
 
-Current stage: outbound adapter and mocked transport tests; caller integration and runtime acceptance are not yet complete.
+Current stage: draft adapter, routing and caller integration. CI and runtime acceptance are not yet complete.
+
+The legacy CLI flag --line-alerts still enables research notifications; the selected channel is determined by BTC_NOTIFICATION_CHANNEL. Legacy state filenames and line_notification result fields are retained for compatibility. In OFF or missing Discord configuration, pending Position Monitor delivery records remain unacknowledged. The daily research scheduler sources its own phase562_daily.env; configure the same mode and webhook there and in the environment of any independent research monitor. Do not deploy a mixed-channel configuration.
+
+For the first synthetic notification test, create a dedicated private Discord webhook and use the existing local secret-management procedure. Do not paste the webhook in a shell command or commit it. Test with a non-sensitive text message only before enabling actual delivery.
+
+The outbound webhook is synchronous with bounded connection/read timeouts; this is not a durable asynchronous outbox. A Discord outage can delay a notification caller, and ambiguous sends may be duplicated on later attempts. Existing trading risk rules and OOS evidence remain unchanged.
