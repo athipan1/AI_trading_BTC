@@ -34,6 +34,7 @@ btc-office-* and btc-ai-* select the matching command automatically.
 Managed restricted AI is opt-in and supported on the native Termux backend.
 AI commands: ai-enable|ai-disable|ai-start|ai-stop|ai-restart|ai-status.
 Exporter commands: exporter-start|exporter-stop|exporter-restart|exporter-status.
+Health commands: health-start|health-stop|health-disable|health-restart|health-status.
 Docker Compose is
 preferred on Linux/VPS. Existing Termux installations fall back to the
 native/proot runtime.
@@ -422,6 +423,32 @@ termux_restricted_optional() {
   fi
 }
 
+# Only explicit alert routing values leave the trusted config-loading subshell.
+termux_health_command() (
+  local loader_env=()
+  local clean_home="$HOME" clean_path="$PATH" clean_prefix="${PREFIX:-}"
+  local clean_tmp="${TMPDIR:-/tmp}" clean_android_root="${ANDROID_ROOT:-/system}"
+  local clean_android_data="${ANDROID_DATA:-/data}"
+  if [[ -n "$TERMUX_AI_PARENT_LOADER" && -f "$TERMUX_AI_PARENT_LOADER" && -r "$TERMUX_AI_PARENT_LOADER" ]]; then
+    loader_env=("LD_PRELOAD=$TERMUX_AI_PARENT_LOADER")
+  fi
+  case "$1" in
+    start|resume|restart) load_env ;;
+  esac
+  cd "$REPO_ROOT"
+  env -i HOME="$clean_home" PATH="$clean_path" PREFIX="$clean_prefix" \
+    TMPDIR="$clean_tmp" ANDROID_ROOT="$clean_android_root" ANDROID_DATA="$clean_android_data" \
+    "${loader_env[@]}" BTC_NOTIFICATION_CHANNEL="${BTC_NOTIFICATION_CHANNEL:-OFF}" \
+    BTC_HERMES_ALERT_CHANNEL_ID="${BTC_HERMES_ALERT_CHANNEL_ID:-}" \
+    python -m app.monitoring.runtime_health_service "$1"
+)
+
+termux_health_optional() {
+  if ! termux_health_command "$1"; then
+    echo "runtime-health: lifecycle $1 incomplete (trading unaffected)" >&2
+  fi
+}
+
 termux_start() {
   load_env
   require_env
@@ -437,12 +464,14 @@ termux_start() {
   termux_start_hermes
   termux_agent_exporter start
   termux_restricted_optional start
+  termux_health_optional resume
 
   sleep 3
   termux_status
 }
 
 termux_stop() {
+  termux_health_optional stop
   termux_restricted_optional stop
   termux_agent_exporter stop
   mkdir -p "$PID_DIR"
@@ -476,6 +505,7 @@ termux_status() {
   fi
   termux_agent_exporter status
   termux_restricted_optional status
+  termux_health_optional status
   printf 'runtime: '
   curl -fsS --max-time 3 http://127.0.0.1:8000/health 2>/dev/null || echo "DOWN"
   printf '\noffice: '
@@ -546,6 +576,12 @@ case "$BACKEND:$COMMAND" in
   docker:office-rebuild) docker_office_rebuild ;;
   docker:ai-*) echo "Managed AI is not supported on the Docker backend in this phase." >&2; exit 2 ;;
   docker:exporter-*) echo "Trusted exporter lifecycle is Termux-only." >&2; exit 2 ;;
+  docker:health-*) echo "Runtime health monitor is Termux-only." >&2; exit 2 ;;
+  termux:health-start) termux_health_command start ;;
+  termux:health-stop) termux_health_command stop ;;
+  termux:health-disable) termux_health_command disable ;;
+  termux:health-restart) termux_health_command restart ;;
+  termux:health-status) termux_health_command status ;;
   termux:exporter-start) termux_exporter_command start ;;
   termux:exporter-stop) termux_exporter_command stop ;;
   termux:exporter-restart) termux_exporter_command restart ;;
