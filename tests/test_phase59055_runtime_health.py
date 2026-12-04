@@ -63,7 +63,9 @@ def test_ambiguous_delivery_never_replayed(tmp_path: Path, caplog: pytest.LogCap
     state["history"][0]["delivery"] = "ATTEMPTING"
     service.save_state(tmp_path, state)
     recovered_notifier = Notifier()
-    state = service.tick(tmp_path, observations("STOPPED"), recovered_notifier, now=NOW + timedelta(seconds=5))
+    state = service.tick(
+        tmp_path, observations("STOPPED"), recovered_notifier, now=NOW + timedelta(seconds=5),
+    )
     assert not recovered_notifier.messages
     assert state["history"][0]["delivery"] == "UNCONFIRMED"
 
@@ -111,7 +113,8 @@ def test_log_checks_are_bounded_and_ignore_raw_errors(tmp_path: Path) -> None:
 
 def test_pid_identity_rejects_reused_pid(tmp_path: Path) -> None:
     (tmp_path / "spot-auto.pid").write_text(str(os.getpid()))
-    assert health.process_health(tmp_path, "spot-auto", "scripts/not_this_process.py") == "PID_IDENTITY_MISMATCH"
+    result = health.process_health(tmp_path, "spot-auto", "scripts/not_this_process.py")
+    assert result == "PID_IDENTITY_MISMATCH"
 
 
 def test_private_state_rejects_symlink(tmp_path: Path) -> None:
