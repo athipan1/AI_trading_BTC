@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import stat
@@ -133,9 +134,6 @@ def tick(root: Path, notifier: TextNotifier | None, *, now: datetime) -> dict[st
         row["attempts"] = [value.isoformat() for value in attempts]
         if attempts and (now - attempts[-1]).total_seconds() < COOLDOWN_SECONDS:
             continue
-        if len(attempts) >= MAX_ATTEMPTS:
-            _escalate(root, state, name, now, notifier)
-            continue
         # Serialize with operator start/stop. Never remove a run marker, kill a
         # live process, adopt an unmanaged worker or automatically enable one.
         try:
@@ -147,6 +145,9 @@ def tick(root: Path, notifier: TextNotifier | None, *, now: datetime) -> dict[st
                     break
                 if observe(service_root, lease) != "REQUESTED_DEAD":
                     row["bad"] = 0
+                    continue
+                if len(attempts) >= MAX_ATTEMPTS:
+                    _escalate(root, state, name, now, notifier)
                     continue
                 row["attempts"].append(now.isoformat())
                 row["bad"] = 0
@@ -264,8 +265,6 @@ def reset(root: Path) -> None:
 
 
 def main() -> int:
-    import json
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command", choices=("start", "resume", "stop", "disable", "status", "reset", "watch"),
@@ -300,7 +299,10 @@ def main() -> int:
                 elif args.command == "resume":
                     ok = start(root)
                 elif args.command == "reset":
-                    if not sys.stdin.isatty() or input("Type RESET RECOVERY BUDGET: ") != "RESET RECOVERY BUDGET":
+                    if (
+                        not sys.stdin.isatty()
+                        or input("Type RESET RECOVERY BUDGET: ") != "RESET RECOVERY BUDGET"
+                    ):
                         raise PermissionError("operator confirmation required")
                     reset(root)
                 else:
