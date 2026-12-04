@@ -46,7 +46,7 @@ def process_health(pid_dir: Path, name: str, expected: str) -> str:
         return "UNKNOWN"
 
 
-def trading_log_health(path: Path) -> str:
+def trading_log_health(path: Path, strategies: tuple[str, ...]) -> str:
     """Bounded read; only fixed event names leave the probe."""
     try:
         age = time.time() - path.stat().st_mtime
@@ -80,6 +80,8 @@ def trading_log_health(path: Path) -> str:
         "FUTURES_SHORT_HALTED", "POSITION_RECONCILIATION_REQUIRED", "FILL_ERROR",
     } for value in latest.values()):
         return "ENGINE_ATTENTION"
+    if not all(strategy in latest for strategy in strategies) or "fills" not in latest:
+        return "LOG_INCOMPLETE"
     return HEALTHY
 
 
@@ -106,7 +108,8 @@ def collect(repo: Path, hermes_root: Path) -> dict[str, str]:
     result = {name: process_health(pid_dir, name, command) for name, command in PROCESSES.items()}
     for name in ("spot-auto", "futures-short"):
         if result[name] == HEALTHY:
-            result[name] = trading_log_health(repo / "runtime/logs" / f"{name}.log")
+            strategies = ("baseline", "triple_ema") if name == "spot-auto" else ("triple_ema_short",)
+            result[name] = trading_log_health(repo / "runtime/logs" / f"{name}.log", strategies)
     result["runtime-api"] = http_health(8000, "/health", json_health=True)
     result["hermes3d-office"] = http_health(3000, "/office")
     try:
