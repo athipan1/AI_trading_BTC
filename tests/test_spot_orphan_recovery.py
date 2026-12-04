@@ -8,6 +8,7 @@ from app.auto_trading.state_store import AutoTradeStateStore
 from app.monitoring.binance_fill_reconciler import PositionFillReconciler
 from app.monitoring.position_store import PositionStore
 from app.monitoring.spot_orphan_recovery import SpotOrphanAuditService
+from app.research.trade_dataset import ResearchTradeDatasetProjection
 
 
 class FakeBroker:
@@ -290,6 +291,10 @@ def test_ema_quarantine_requires_confirmation_and_preserves_history(tmp_path: Pa
     ).reconcile_all()
     assert summary["skipped"] == 1
     assert summary["attempts"] == 0
+    dataset = ResearchTradeDatasetProjection.build(store.load())
+    assert dataset["rows"] == []
+    assert dataset["metadata"]["qualified_trades"] == 0
+    assert dataset["metadata"]["exclusion_reason_counts"]["NOT_RECONCILED_CLOSED"] == 1
 
 
 @pytest.mark.parametrize("attempt_status", ["SUBMITTING", "ACKED", "UNCERTAIN", "UNKNOWN"])
@@ -359,4 +364,22 @@ def test_ema_rejects_nonempty_unrelated_symbol_history(tmp_path: Path, monkeypat
 
     monkeypatch.setattr(broker, "_request", with_history)
     assert service.audit(order_id="9324710")["eligible_for_quarantine"] is False
+    assert store.load()[0]["status"] == "SL_HIT"
+
+
+
+def test_ema_rejects_malformed_exchange_payload(tmp_path: Path, monkeypatch) -> None:
+    service, store, broker = ema_service(tmp_path)
+    request = broker._request
+
+    def malformed(method, path, params=None, signed=False):
+        if path == "/api/v3/allOrders":
+            return [None]
+        return request(method, path, params, signed)
+
+    monkeypatch.setattr(broker, "_request", malformed)
+    with pytest.raises(RuntimeError, match="invalid allOrders"):
+        service.quarantine(
+            order_id="9324710", reason="test", operator_confirmed_discontinuity=True,
+        )
     assert store.load()[0]["status"] == "SL_HIT"
