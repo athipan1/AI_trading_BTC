@@ -65,7 +65,7 @@ def test_only_allowlisted_requested_dead_targets_recovered(
     with pytest.raises(ValueError):
         recovery.target("spot-auto", root.parent)
     with pytest.raises(ValueError):
-        recovery._start_target("restricted-client", root.parent)
+        recovery.target("restricted-client", root.parent)
 
 
 def test_intentional_stop_and_live_lease_never_restart(
@@ -212,3 +212,40 @@ def test_shell_status_does_not_start_trading(tmp_path: Path) -> None:
     )
     assert result.stdout.splitlines() == ["-m", recovery.MODULE, "status"]
     assert SECRET not in result.stdout + result.stderr
+
+
+
+def test_watchdog_single_worker_lease(
+    roots: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, _ = roots
+    monkeypatch.setenv("BTC_NOTIFICATION_CHANNEL", "OFF")
+    monkeypatch.setenv("BINANCE_TESTNET_API_SECRET", SECRET)
+    monkeypatch.delenv("BTC_HERMES_ALERT_CHANNEL_ID", raising=False)
+    real_popen = subprocess.Popen
+    children = []
+
+    def spawn(args: list[str], **kwargs: object) -> subprocess.Popen:
+        assert SECRET not in str(kwargs["env"])
+        child = real_popen(
+            [sys.executable, "-c",
+             "import os,sys,time; from pathlib import Path; os.fstat(int(sys.argv[1])); "
+             "exec('while Path(sys.argv[2]).exists(): time.sleep(0.02)')",
+             args[-1], str(root / "run")],
+            **kwargs,
+        )
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(recovery.subprocess, "Popen", spawn)
+    try:
+        assert recovery.start(root)
+        assert recovery.start(root)
+        assert len(children) == 1
+        assert recovery.stop(root, timeout=5)
+        assert children[0].wait(timeout=5) == 0
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=5)
