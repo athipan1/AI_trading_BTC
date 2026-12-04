@@ -4,9 +4,11 @@ from pathlib import Path
 
 import pytest
 
+from app.auto_trading.state_store import AutoTradeStateStore
 from app.monitoring.binance_fill_reconciler import PositionFillReconciler
 from app.monitoring.position_store import PositionStore
 from app.monitoring.spot_orphan_recovery import SpotOrphanAuditService
+from app.research.trade_dataset import ResearchTradeDatasetProjection
 
 
 class FakeBroker:
@@ -45,7 +47,7 @@ class FakeBroker:
                 return [
                     {
                         "id": 1,
-                        "orderId": int(params["orderId"]),
+                        "orderId": int(params.get("orderId", 9324710)),
                         "price": "86629.86",
                         "qty": "0.00011",
                         "quoteQty": "9.5292846",
@@ -238,3 +240,146 @@ def test_orphaned_position_is_terminal_for_fill_reconciliation(tmp_path: Path) -
     assert result["skipped"] == 1
     assert result["attempts"] == 0
     assert result["error_count"] == 0
+
+
+
+def ema_service(tmp_path: Path) -> tuple[SpotOrphanAuditService, PositionStore, FakeBroker]:
+    store = local_store(tmp_path)
+    positions = store.load()
+    positions[0].update(strategy_id="triple_ema", exit_mode="close_below_ema50", take_profit=None)
+    store.save(positions)
+    baseline = AutoTradeStateStore(tmp_path / "baseline.json")
+    baseline.save(baseline.load())
+    ema = AutoTradeStateStore(tmp_path / "ema.json")
+    ema.begin_order_attempt(action="BUY", symbol="BTC/USDT", reason="TRIPLE_EMA_BUY", candle_ms=1)
+    ema.mark_order_acknowledged("9324710")
+    ema.finalize_order_attempt()
+    broker = FakeBroker()
+    service = SpotOrphanAuditService(
+        broker=broker,  # type: ignore[arg-type]
+        position_store=store,
+        state_stores={"baseline": baseline, "triple_ema": ema},
+    )
+    return service, store, broker
+
+
+def test_ema_quarantine_requires_confirmation_and_preserves_history(tmp_path: Path) -> None:
+    service, store, _ = ema_service(tmp_path)
+    before = store.load()
+    state_before = {name: state.load() for name, state in service.state_stores.items()}
+    audit = service.audit(order_id="9324710")
+    assert audit["eligible_for_quarantine"] is True
+    assert audit["evidence"]["reset_proven"] is False
+    assert store.load() == before
+    with pytest.raises(RuntimeError, match="operator confirmation"):
+        service.quarantine(order_id="9324710", reason="test", audit=audit)
+    result = service.quarantine(
+        order_id="9324710", reason="confirmed account discontinuity",
+        audit=audit, operator_confirmed_discontinuity=True,
+    )
+    assert result["status"] == "ORPHANED"
+    assert result["reconciliation_status"] == "EXCHANGE_HISTORY_LOST"
+    assert result["orphaned_evidence"]["operator_confirmed_discontinuity"] is True
+    for key in ("entry_fill_price", "entry_filled_quantity", "triggered_at", "hit_price"):
+        assert result[key] == before[0][key]
+    for key in ("exit_order_id", "exit_price", "net_realized_pnl", "gross_realized_pnl", "closed_at"):
+        assert result[key] is None
+    assert store.unresolved_positions("BTC/USDT", strategy_id="triple_ema") == []
+    assert {name: state.load() for name, state in service.state_stores.items()} == state_before
+    summary = PositionFillReconciler(
+        position_store=store, fill_source=FailFillSource(), retry_delays=(0.0,),
+    ).reconcile_all()
+    assert summary["skipped"] == 1
+    assert summary["attempts"] == 0
+    dataset = ResearchTradeDatasetProjection.build(store.load())
+    assert dataset["rows"] == []
+    assert dataset["metadata"]["qualified_trades"] == 0
+    assert dataset["metadata"]["exclusion_reason_counts"]["NOT_RECONCILED_CLOSED"] == 1
+
+
+@pytest.mark.parametrize("attempt_status", ["SUBMITTING", "ACKED", "UNCERTAIN", "UNKNOWN"])
+def test_ema_rejects_unfinished_or_unknown_attempt(tmp_path: Path, attempt_status: str) -> None:
+    service, store, _ = ema_service(tmp_path)
+    state = service.state_stores["triple_ema"]
+    payload = state.load()
+    payload["order_attempt"]["status"] = attempt_status
+    state.save(payload)
+    before = store.load()
+    assert service.audit(order_id="9324710")["eligible_for_quarantine"] is False
+    with pytest.raises(RuntimeError, match="not eligible"):
+        service.quarantine(
+            order_id="9324710", reason="test", operator_confirmed_discontinuity=True,
+        )
+    assert store.load() == before
+
+
+@pytest.mark.parametrize("change", ["missing_state", "wrong_order", "halted", "other_position", "exit_fill"])
+def test_ema_rejects_unsafe_local_evidence(tmp_path: Path, change: str) -> None:
+    service, store, _ = ema_service(tmp_path)
+    if change == "missing_state":
+        service.state_stores["baseline"].path.unlink()
+    elif change == "wrong_order":
+        state = service.state_stores["triple_ema"]
+        payload = state.load()
+        payload["order_attempt"]["order_id"] = "other"
+        state.save(payload)
+    elif change == "halted":
+        service.state_stores["baseline"].halt("test")
+    elif change == "other_position":
+        store.add_long_position(
+            order_id="other", symbol="BTC/USDT", entry_price=100.0,
+            quantity=0.1, take_profit=104.0, stop_loss=98.0,
+            strategy_id="baseline", exit_mode="fixed_tp_sl",
+        )
+    else:
+        positions = store.load()
+        positions[0]["exit_fill_count"] = 1
+        store.save(positions)
+    assert service.audit(order_id="9324710")["eligible_for_quarantine"] is False
+
+
+@pytest.mark.parametrize("field", ["entry_order_exists", "entry_fill_exists", "protective_order_exists"])
+def test_ema_fresh_audit_rejects_changed_exchange_evidence(tmp_path: Path, field: str) -> None:
+    service, store, broker = ema_service(tmp_path)
+    before = store.load()
+    audit = service.audit(order_id="9324710")
+    assert audit["eligible_for_quarantine"] is True
+    setattr(broker, field, True)
+    with pytest.raises(RuntimeError, match="not eligible"):
+        service.quarantine(
+            order_id="9324710", reason="test", audit=audit,
+            operator_confirmed_discontinuity=True,
+        )
+    assert store.load() == before
+
+
+def test_ema_rejects_nonempty_unrelated_symbol_history(tmp_path: Path, monkeypatch) -> None:
+    service, store, broker = ema_service(tmp_path)
+    request = broker._request
+
+    def with_history(method, path, params=None, signed=False):
+        if path == "/api/v3/allOrders":
+            return [{"orderId": 1, "clientOrderId": "unrelated", "status": "FILLED"}]
+        return request(method, path, params, signed)
+
+    monkeypatch.setattr(broker, "_request", with_history)
+    assert service.audit(order_id="9324710")["eligible_for_quarantine"] is False
+    assert store.load()[0]["status"] == "SL_HIT"
+
+
+
+def test_ema_rejects_malformed_exchange_payload(tmp_path: Path, monkeypatch) -> None:
+    service, store, broker = ema_service(tmp_path)
+    request = broker._request
+
+    def malformed(method, path, params=None, signed=False):
+        if path == "/api/v3/allOrders":
+            return [None]
+        return request(method, path, params, signed)
+
+    monkeypatch.setattr(broker, "_request", malformed)
+    with pytest.raises(RuntimeError, match="invalid allOrders"):
+        service.quarantine(
+            order_id="9324710", reason="test", operator_confirmed_discontinuity=True,
+        )
+    assert store.load()[0]["status"] == "SL_HIT"
