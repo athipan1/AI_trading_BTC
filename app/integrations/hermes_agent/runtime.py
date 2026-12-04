@@ -215,7 +215,9 @@ def stop(root: Path, *, timeout: float = STOP_TIMEOUT) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("enable", "disable", "start", "stop", "restart", "status", "watch"))
+    parser.add_argument(
+        "command", choices=("enable", "disable", "start", "stop", "restart", "status", "watch"),
+    )
     parser.add_argument("--lease-fd", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     os.umask(0o077)
