@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -132,8 +133,6 @@ def test_disabled_does_not_launch_and_stopped_monitor_status(tmp_path: Path) -> 
 
 
 def test_health_shell_does_not_restart_trading_and_scrubs_environment(tmp_path: Path) -> None:
-    import subprocess
-
     repo = Path(__file__).resolve().parents[1]
     fake = tmp_path / "python"
     fake.write_text(
@@ -152,3 +151,42 @@ def test_health_shell_does_not_restart_trading_and_scrubs_environment(tmp_path: 
     )
     assert result.stdout.splitlines() == ["-m", service.MODULE, "status"]
     assert SECRET not in result.stdout + result.stderr
+
+
+
+def test_child_lease_and_secret_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    service.mark(tmp_path, "enabled")
+    monkeypatch.setenv("BINANCE_TESTNET_API_SECRET", SECRET)
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", SECRET)
+    monkeypatch.setenv("OPENROUTER_API_KEY", SECRET)
+    monkeypatch.setenv("PYTHONPATH", SECRET)
+    monkeypatch.setenv("BTC_NOTIFICATION_CHANNEL", "OFF")
+    monkeypatch.delenv("BTC_HERMES_ALERT_CHANNEL_ID", raising=False)
+    real_popen = subprocess.Popen
+    children = []
+
+    def spawn(args: list[str], **kwargs: object) -> subprocess.Popen:
+        assert SECRET not in str(kwargs["env"])
+        assert "LD_PRELOAD" not in kwargs["env"]
+        child = real_popen(
+            [sys.executable, "-c",
+             "import os,sys,time; from pathlib import Path; os.fstat(int(sys.argv[1])); "
+             "exec('while Path(sys.argv[2]).exists(): time.sleep(0.02)')",
+             args[-1], str(tmp_path / "run")],
+            **kwargs,
+        )
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(service.subprocess, "Popen", spawn)
+    try:
+        assert service.start(tmp_path)
+        assert service.start(tmp_path)
+        assert len(children) == 1
+        assert service.stop(tmp_path, timeout=5)
+        assert children[0].wait(timeout=5) == 0
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=5)
