@@ -32,7 +32,9 @@ Usage: btc-stack <start|stop|restart|status|logs|doctor|office-start|office-stop
 The installed aliases btc-start, btc-stop, btc-status, btc-logs and
 btc-office-* and btc-ai-* select the matching command automatically.
 Managed restricted AI is opt-in and supported on the native Termux backend.
-AI commands: ai-enable|ai-disable|ai-start|ai-stop|ai-restart|ai-status. Docker Compose is
+AI commands: ai-enable|ai-disable|ai-start|ai-stop|ai-restart|ai-status.
+Exporter commands: exporter-start|exporter-stop|exporter-restart|exporter-status.
+Docker Compose is
 preferred on Linux/VPS. Existing Termux installations fall back to the
 native/proot runtime.
 EOF
@@ -367,15 +369,6 @@ termux_office_rebuild() {
   return 1
 }
 
-# Trusted exporter only: do not use start_native (it sources trading .env).
-termux_agent_exporter() {
-  (cd "$REPO_ROOT" && env -i HOME="$HOME" PATH="$PATH" PREFIX="${PREFIX:-}" \
-    TMPDIR="${TMPDIR:-/tmp}" ANDROID_ROOT="${ANDROID_ROOT:-/system}" \
-    ANDROID_DATA="${ANDROID_DATA:-/data}" python -m app.integrations.hermes_agent.runtime "$1") || {
-    echo "hermes-agent-exporter: unavailable (trading unaffected)" >&2
-  }
-}
-
 # Capture only the known native Termux exec loader before load_env can run.
 # Android may deny execve from a Python parent without this library loaded.
 # Never forward arbitrary LD_PRELOAD, LD_LIBRARY_PATH, or the trading environment.
@@ -390,6 +383,25 @@ termux_ai_loader() {
 
 TERMUX_AI_PARENT_LOADER="$(termux_ai_loader "${PREFIX:-}" "${LD_PRELOAD:-}")"
 readonly TERMUX_AI_PARENT_LOADER
+
+# Trusted exporter uses the same exact parent-only loader allowlist.
+# Python's child environment is still scrubbed by clean_environment.
+termux_exporter_command() {
+  local loader_env=()
+  if [[ -n "$TERMUX_AI_PARENT_LOADER" && -f "$TERMUX_AI_PARENT_LOADER" && -r "$TERMUX_AI_PARENT_LOADER" ]]; then
+    loader_env=("LD_PRELOAD=$TERMUX_AI_PARENT_LOADER")
+  fi
+  (cd "$REPO_ROOT" && env -i HOME="$HOME" PATH="$PATH" PREFIX="${PREFIX:-}" \
+    TMPDIR="${TMPDIR:-/tmp}" ANDROID_ROOT="${ANDROID_ROOT:-/system}" \
+    ANDROID_DATA="${ANDROID_DATA:-/data}" "${loader_env[@]}" \
+    python -m app.integrations.hermes_agent.runtime "$1")
+}
+
+termux_agent_exporter() {
+  if ! termux_exporter_command "$1"; then
+    echo "hermes-agent-exporter: lifecycle $1 incomplete (trading unaffected)" >&2
+  fi
+}
 
 # Never route the AI client through start_native (loads trading .env).
 # This host-side trusted lifecycle has no full Hermes or paid-mode launch.
@@ -533,6 +545,11 @@ case "$BACKEND:$COMMAND" in
   docker:office-status) docker_office_status ;;
   docker:office-rebuild) docker_office_rebuild ;;
   docker:ai-*) echo "Managed AI is not supported on the Docker backend in this phase." >&2; exit 2 ;;
+  docker:exporter-*) echo "Trusted exporter lifecycle is Termux-only." >&2; exit 2 ;;
+  termux:exporter-start) termux_exporter_command start ;;
+  termux:exporter-stop) termux_exporter_command stop ;;
+  termux:exporter-restart) termux_exporter_command restart ;;
+  termux:exporter-status) termux_exporter_command status ;;
   termux:ai-enable) termux_restricted_client enable ;;
   termux:ai-disable) termux_restricted_client disable ;;
   termux:ai-start) termux_restricted_client start ;;
