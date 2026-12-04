@@ -19,3 +19,4 @@ jobs:
       - run: python -m pytest tests/test_phase590_hermes_agent.py tests/test_phase590_hermes_mcp.py tests/test_phase591_security.py tests/test_phase5901_unified_security.py tests/test_phase5903_restricted_client.py tests/test_phase59031_model_router.py tests/test_phase5904_client_runtime.py
       - run: python -m pytest tests/test_phase59054_exporter_runtime.py
       - run: python -m pytest tests/test_phase59055_runtime_health.py
+      - run: python -m pytest tests/test_phase59056_runtime_recovery.py
