@@ -74,6 +74,9 @@ def futures_positions(value: object) -> int:
     for row in result:
         if row.get("symbol") != "BTCUSDT" or row.get("positionSide") not in {"BOTH", "LONG", "SHORT"}:
             raise ValueError("invalid position identity")
+    identities = [row["positionSide"] for row in result]
+    if len(set(identities)) != len(identities):
+        raise ValueError("duplicate position identity")
     return sum(amount(row.get("positionAmt")) != 0 for row in result)
 
 
@@ -122,7 +125,8 @@ def save_evidence(directory: Path, observation: dict[str, Any], started: datetim
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump({
                     "schema_version": 1, "started_at": started.isoformat(),
-                    "checked_at": datetime.now(UTC).isoformat(), **observation,
+                    "checked_at": datetime.now(UTC).isoformat(),
+                    "exchange": observation, "local": local_state(ROOT / "state"),
                 }, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -162,7 +166,7 @@ def main() -> int:
     observation = observe(*configured_brokers())
     try:
         save_evidence(GATE_DIR, observation, started)
-    except (OSError, ValueError, NotImplementedError):
+    except (OSError, ValueError, NotImplementedError, RecursionError):
         print(json.dumps({"result": "EVIDENCE_UNAVAILABLE", "restart_authorized": False}))
         return 1
     print(json.dumps({
