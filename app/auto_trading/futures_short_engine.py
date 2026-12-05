@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.auto_trading.maintenance import MaintenanceGate
 from app.auto_trading.state_store import AutoTradeStateStore, AutoTradingHalted
 from app.execution.binance_futures_testnet import (
     BinanceFuturesEntryValidationError,
@@ -33,6 +34,7 @@ class FuturesShortAutoTrader:
         timeframe: str = "1h",
         entry_notional_usdt: float = 55.0,
         candle_limit: int = 240,
+        maintenance_gate: MaintenanceGate | None = None,
     ) -> None:
         if entry_notional_usdt <= 0:
             raise ValueError("entry_notional_usdt must be positive")
@@ -43,6 +45,7 @@ class FuturesShortAutoTrader:
         self.risk_engine = risk_engine
         self.position_store = position_store
         self.state_store = state_store
+        self.maintenance_gate = maintenance_gate
         self.notifier = notifier
         self.symbol = symbol
         self.timeframe = timeframe
@@ -136,6 +139,30 @@ class FuturesShortAutoTrader:
         return take_profit, stop_loss
 
     def _enter_short(
+        self,
+        *,
+        signal: TradeSignal,
+        candle_ms: int,
+        order_plan: FuturesMarketShortPlan,
+    ) -> dict[str, Any]:
+        # Exits never acquire this entry-only interlock.
+        if self.maintenance_gate is None:
+            return self._enter_short_admitted(signal=signal, candle_ms=candle_ms, order_plan=order_plan)
+        with self.maintenance_gate.entry_permission() as mode:
+            if mode != "NORMAL":
+                if mode == "DRAIN":
+                    self.state_store.mark_candle_processed(candle_ms)
+                return {
+                    "event": "MAINTENANCE_ENTRY_BLOCKED",
+                    "strategy_id": self.strategy_id,
+                    "symbol": self.symbol,
+                    "timeframe": self.timeframe,
+                    "candle_ms": candle_ms,
+                    "maintenance_mode": mode,
+                }
+            return self._enter_short_admitted(signal=signal, candle_ms=candle_ms, order_plan=order_plan)
+
+    def _enter_short_admitted(
         self,
         *,
         signal: TradeSignal,

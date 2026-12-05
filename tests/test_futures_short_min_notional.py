@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from app.auto_trading.futures_short_engine import FuturesShortAutoTrader
+from app.auto_trading.maintenance import MaintenanceGate
 from app.auto_trading.state_store import AutoTradeStateStore, AutoTradingHalted
 from app.execution.binance_futures_testnet import (
     BinanceFuturesEntryValidationError,
@@ -195,3 +196,56 @@ def test_submit_failure_after_attempt_begins_still_halts_fail_closed(
     assert state["halted"] is True
     assert state["order_attempt"]["status"] == "UNCERTAIN"
     assert "Binance Futures demo" in state["halt_reason"]
+
+
+class DrainFuturesBroker(SubmitFailureBroker):
+    def __init__(self) -> None:
+        super().__init__()
+        self.price = 100_000.0
+        self.close_calls = 0
+
+    def current_price(self, symbol: str) -> float:
+        return self.price
+
+    def submit_market_short(self, plan: FuturesMarketShortPlan) -> dict:
+        self.submit_calls += 1
+        return {"order_id": "short-1", "average": self.price, "filled": 0.001}
+
+    def close_market_short(self, symbol: str, quantity: float) -> dict:
+        self.close_calls += 1
+        return {"order_id": "close-1", "average": self.price, "filled": quantity}
+
+
+@pytest.mark.parametrize("mode", ["DRAIN", "UNAVAILABLE"])
+def test_drain_blocks_short_but_preserves_stop_and_exit(tmp_path: Path, mode: str) -> None:
+    broker = DrainFuturesBroker()
+    gate = MaintenanceGate(tmp_path / "maintenance")
+    gate.enable()
+    gate.resume()
+    trader = FuturesShortAutoTrader(
+        broker=broker,  # type: ignore[arg-type]
+        strategy=TripleEMAShortStrategy(),
+        risk_engine=RiskEngine(risk_per_trade_pct=0.005),
+        position_store=PositionStore(tmp_path / "positions.json"),
+        state_store=AutoTradeStateStore(tmp_path / "short-state.json"),
+        notifier=None,
+        entry_notional_usdt=55.0,
+        candle_limit=201,
+        maintenance_gate=gate,
+    )
+    assert trader.run_once()["event"] == "SHORT_FILLED"
+    if mode == "DRAIN":
+        gate.enable()
+    else:
+        (gate.directory / "mode").unlink()
+    pos = trader.position_store.active_positions()[0]
+    broker.price = float(pos["stop_loss"]) + 1
+    assert trader.run_once()["event"] == "SHORT_CLOSED"
+    assert broker.close_calls == 1
+    signal, _ = trader.strategy.analyze_with_diagnostic(_bearish_candles(), "BTC/USDT", "1h")
+    plan = broker.prepare_market_short("BTC/USDT", 55.0)
+    result = trader._enter_short(signal=signal, candle_ms=999, order_plan=plan)
+    assert result["event"] == "MAINTENANCE_ENTRY_BLOCKED"
+    assert result["maintenance_mode"] == mode
+    assert broker.submit_calls == 1
+    assert trader.position_store.count_active() == 0

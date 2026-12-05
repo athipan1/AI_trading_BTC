@@ -5,6 +5,7 @@ from decimal import Decimal
 import pytest
 
 from app.auto_trading.engine import TestnetAutoTrader
+from app.auto_trading.maintenance import MaintenanceGate
 from app.auto_trading.state_store import AutoTradeStateStore, AutoTradingHalted
 from app.models import Candle, MarketRegime, TradeAction, TradeSignal
 from app.monitoring.position_store import PositionStore
@@ -390,3 +391,40 @@ def test_ema_exit_requires_filled_sell_and_never_retries_uncertain_order(
 
     assert broker.sell_calls == 1
     assert broker.buy_calls == 0
+
+
+@pytest.mark.parametrize("mode", ["DRAIN", "UNAVAILABLE"])
+def test_maintenance_blocks_new_spot_entry_but_not_exit(tmp_path, mode: str) -> None:
+    broker = FakeBroker()
+    trader = make_trader(tmp_path, broker=broker)
+    assert trader.run_once()["event"] == "BUY_FILLED"
+    gate = MaintenanceGate(tmp_path / "maintenance")
+    if mode == "DRAIN":
+        gate.enable()
+    trader.maintenance_gate = gate
+    broker.price = 105.0
+    assert trader.run_once()["event"] == "POSITION_CLOSED"
+    assert broker.sell_calls == 1
+    # Directly exercise the final entry boundary with a new candle.
+    signal = FakeStrategy().analyze([], "BTC/USDT", "1h")
+    result = trader._enter_position(signal=signal, candle_ms=999, notional_usdt=10.0)
+    assert result["event"] == "MAINTENANCE_ENTRY_BLOCKED"
+    assert result["maintenance_mode"] == mode
+    assert broker.buy_calls == 1
+    assert trader.position_store.count_active() == 0
+
+
+def test_maintenance_spot_entry_admitted_after_explicit_resume(tmp_path) -> None:
+    broker = FakeBroker()
+    trader = make_trader(tmp_path, broker=broker)
+    gate = MaintenanceGate(tmp_path / "maintenance")
+    gate.enable()
+    trader.maintenance_gate = gate
+    assert trader.run_once()["event"] == "MAINTENANCE_ENTRY_BLOCKED"
+    assert trader.state_store.load()["order_attempt"] is None
+    assert broker.buy_calls == 0
+    gate.resume()
+    assert trader.run_once()["event"] == "WAIT_NEXT_CANDLE"
+    signal = FakeStrategy().analyze([], "BTC/USDT", "1h")
+    assert trader._enter_position(signal=signal, candle_ms=999, notional_usdt=10.0)["event"] == "BUY_FILLED"
+    assert broker.buy_calls == 1
