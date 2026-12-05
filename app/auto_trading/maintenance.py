@@ -9,12 +9,11 @@ import os
 import stat
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
 from app.auto_trading.state_store import AutoTradeStateStore
-from app.monitoring.position_store import PositionStore
 
 ROOT = Path(__file__).resolve().parents[2]
 GATE_DIR = ROOT / "state" / "maintenance"
@@ -118,23 +117,20 @@ class MaintenanceGate:
     @contextmanager
     def entry_permission(self) -> Iterator[str]:
         # Catch only acquisition/read errors, never exceptions from the order body.
-        lock = self._lock()
-        try:
-            lock.__enter__()
-        except BlockingIOError:
-            yield "BUSY"
-            return
-        except (OSError, ValueError):
-            yield "UNAVAILABLE"
-            return
-        try:
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(self._lock())
+            except BlockingIOError:
+                yield "BUSY"
+                return
+            except (OSError, ValueError):
+                yield "UNAVAILABLE"
+                return
             try:
                 mode = self._read_mode()
             except (OSError, ValueError):
                 mode = "UNAVAILABLE"
             yield mode
-        finally:
-            lock.__exit__(None, None, None)
 
 
 def local_state(state_dir: Path) -> dict[str, Any]:
@@ -146,7 +142,9 @@ def local_state(state_dir: Path) -> dict[str, Any]:
         try:
             if not path.is_file():
                 raise ValueError("missing state")
-            rows = PositionStore(path).load()
+            rows = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise ValueError("invalid position store")
             statuses = {row.get("status") for row in rows}
             if not statuses <= {"OPEN", "TP_HIT", "SL_HIT", "CLOSED", "ORPHANED"}:
                 raise ValueError("unknown position status")
@@ -157,17 +155,19 @@ def local_state(state_dir: Path) -> dict[str, Any]:
                     for row in rows
                 ),
             }
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             positions[name] = {"unverified": True}
     for name in ATTEMPT_FILES:
         path = state_dir / name
         try:
             if not path.is_file():
                 raise ValueError("missing state")
-            state = AutoTradeStateStore(path).load()
-            attempt = state.get("order_attempt")
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(state, dict) or not {"halted", "order_attempt"} <= state.keys():
+                raise ValueError("invalid attempt store")
+            attempt = state["order_attempt"]
             status = "NONE" if attempt is None else attempt.get("status")
-            if status not in {"NONE", "FINALIZED", "SUBMITTING", "ACKED", "UNCERTAIN"}:
+            if status not in {"NONE", "FINALIZED", *AutoTradeStateStore.ACTIVE_ATTEMPT_STATES}:
                 raise ValueError("unknown attempt status")
             if type(state.get("halted")) is not bool:
                 raise ValueError("invalid halt state")
