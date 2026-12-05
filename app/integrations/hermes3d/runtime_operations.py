@@ -5,10 +5,11 @@ import json
 import math
 import os
 import stat
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from app.monitoring.runtime_health import SERVICES
 from app.monitoring.runtime_recovery import COOLDOWN_SECONDS, MAX_ATTEMPTS, TARGETS, WINDOW_SECONDS
@@ -25,7 +26,9 @@ TARGET_STATES = frozenset({
     "NOT_REQUESTED", "LEASE_ACTIVE", "REQUESTED_DEAD", "UNKNOWN",
     "CLOCK_UNCERTAIN", "CONTROL_UNAVAILABLE",
 })
-DELIVERY = frozenset({"CONFIRMED", "UNCONFIRMED", "NOT_CONFIGURED", "NOT_APPLICABLE", "ATTEMPTING", "PENDING"})
+DELIVERY = frozenset({
+    "CONFIRMED", "UNCONFIRMED", "NOT_CONFIGURED", "NOT_APPLICABLE", "ATTEMPTING", "PENDING",
+})
 RESULTS = DELIVERY | {"START_ACCEPTED", "START_REFUSED", "START_FAILED", "RESET"}
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
@@ -160,7 +163,10 @@ def target_rows(state: dict[str, Any], now: datetime) -> list[dict[str, Any]]:
     for name in TARGETS:
         row = mapping(rows.get(name))
         values = row.get("attempts")
-        attempts = [timestamp(value) for value in values] if isinstance(values, list) and len(values) <= 200 else None
+        attempts = (
+            [timestamp(value) for value in values]
+            if isinstance(values, list) and len(values) <= 200 else None
+        )
         valid = attempts is not None and all(value is not None and value <= now for value in attempts)
         recent = sorted(
             value for value in (attempts or [])
