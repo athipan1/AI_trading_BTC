@@ -131,3 +131,40 @@ def test_exact_script_path_required(tmp_path: Path) -> None:
     script = "scripts/run_binance_testnet_auto.py"
     assert cutover.matches_process([b"python3.12", str(tmp_path / script).encode()], tmp_path, script)
     assert not cutover.matches_process([b"python", b"/tmp/" + script.encode()], tmp_path, script)
+
+
+@pytest.mark.parametrize("name,script", list(cutover.PRODUCERS.items()))
+def test_observed_termux_process(tmp_path: Path, name: str, script: str) -> None:
+    root = tmp_path / "repo"
+    proc = tmp_path / "proc"
+    directory = make_process(root, proc, name, script)
+    argv = [b"python", b"/data/data/com.termux/files/usr/bin/python", script.encode(), b""]
+    (directory / "cmdline").write_bytes(b"\0".join(argv))
+    assert cutover.check_process(root, proc, name, script, CHANNEL, retired=True) == ["process_unverified"]
+    (directory / "exe").symlink_to("/data/data/com.termux/files/usr/bin/python3.13")
+    assert cutover.check_process(root, proc, name, script, CHANNEL, retired=True) == []
+    (directory / "environ").write_bytes(b"BTC_NOTIFICATION_CHANNEL=LINE\0")
+    assert cutover.check_process(root, proc, name, script, CHANNEL, retired=False) == [
+        "wrong_notification_mode", "alert_channel_mismatch",
+    ]
+
+
+@pytest.mark.parametrize("executable", [
+    None,
+    b"/tmp/python3.13",
+    b"/data/data/com.termux/files/usr/bin/bash",
+    b"/data/data/com.termux/files/usr/bin/sub/python3.13",
+    b"/data/data/com.termux/files/usr/bin/../python3.13",
+    b"/data/data/com.termux/files/usr/bin/python3.13 (deleted)",
+])
+def test_rewritten_argv_requires_native_executable(tmp_path: Path, executable: bytes | None) -> None:
+    script = "scripts/run_binance_testnet_auto.py"
+    args = [b"python", b"/data/data/com.termux/files/usr/bin/python", script.encode()]
+    assert not cutover.matches_process(args, tmp_path, script, executable=executable)
+
+
+def test_rewritten_argv_rejects_wrong_script(tmp_path: Path) -> None:
+    script = "scripts/run_binance_testnet_auto.py"
+    args = [b"python", b"/data/data/com.termux/files/usr/bin/python", b"/tmp/" + script.encode()]
+    exe = b"/data/data/com.termux/files/usr/bin/python3.13"
+    assert not cutover.matches_process(args, tmp_path, script, executable=exe)

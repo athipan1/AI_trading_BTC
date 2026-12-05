@@ -7,3 +7,8 @@ data/*.csv
 reports/
 state/
 *.pyc
+
+# Local credential variants and runtime backups (never commit).
+/.env?*
+!/.env.example
+/state-backup-*/

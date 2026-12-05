@@ -93,17 +93,31 @@ _ANDROID_LINKERS = frozenset({
 _PYTHON = re.compile(rb"python(?:3(?:\.[0-9]+)?)?\Z")
 
 
-def matches_process(args: list[bytes], root: Path, script: str) -> bool:
-    """Accept a direct Python invocation or one explicit Android linker prefix."""
+_TERMUX_BIN = b"/data/data/com.termux/files/usr/bin/"
+
+
+def native_python(path: bytes) -> bool:
+    return os.path.dirname(path) + b"/" == _TERMUX_BIN and bool(_PYTHON.fullmatch(os.path.basename(path)))
+
+
+def matches_process(
+    args: list[bytes], root: Path, script: str, *, executable: bytes | None = None,
+) -> bool:
+    """Recognize exact script invocation forms, including observed Termux exec rewriting."""
     if not args:
         return False
-    offset = 1 if args[0] in _ANDROID_LINKERS else 0
+    rewritten = (
+        len(args) >= 3 and args[0] == b"python" and args[1] == _TERMUX_BIN + b"python"
+    )
+    if rewritten and (executable is None or not native_python(executable)):
+        return False
+    offset = 1 if rewritten or args[0] in _ANDROID_LINKERS else 0
     if len(args) <= offset + 1:
         return False
     interpreter = args[offset]
     if not _PYTHON.fullmatch(os.path.basename(interpreter)):
         return False
-    if offset and not interpreter.startswith(b"/data/data/com.termux/files/usr/bin/"):
+    if offset and not native_python(interpreter):
         return False
     return args[offset + 1] in {os.fsencode(script), os.fsencode(root / script)}
 
@@ -119,7 +133,10 @@ def check_process(
         directory = proc / str(int(pid))
         before = process_start(bounded_read(directory / "stat", 4096))
         args = bounded_read(directory / "cmdline").split(b"\0")
-        if not matches_process(args, root, script):
+        executable = None
+        if len(args) >= 3 and args[0] == b"python" and args[1] == _TERMUX_BIN + b"python":
+            executable = os.fsencode((directory / "exe").readlink())
+        if not matches_process(args, root, script, executable=executable):
             return ["unexpected_process"]
         if (directory / "cwd").resolve(strict=True) != root:
             return ["unexpected_checkout"]
