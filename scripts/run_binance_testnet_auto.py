@@ -8,6 +8,7 @@ from pathlib import Path
 
 from app.auto_trading.engine import TestnetAutoTrader
 from app.auto_trading.maintenance import GATE_DIR, MaintenanceGate
+from app.auto_trading.runtime_adoption import publish_adoption
 from app.auto_trading.state_store import AutoTradeStateStore, AutoTradingHalted
 from app.execution.binance_spot_protection import BinanceSpotProtectiveExitService
 from app.execution.binance_spot_protection_guard import BinanceSpotProtectionGuard
@@ -202,7 +203,14 @@ def main() -> None:
                 )
             )
 
+    default_scope = (
+        args.watch and args.symbol == "BTC/USDT" and args.timeframe == "1h"
+        and args.state_store == "state/binance-testnet-auto.json"
+        and args.position_store == "state/binance-testnet-positions.json"
+    )
     while True:
+        if default_scope and primary.maintenance_gate is not None:
+            publish_adoption("spot-auto", primary.maintenance_gate)
         for trader in traders:
             try:
                 result = trader.run_once()
