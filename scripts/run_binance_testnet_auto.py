@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from app.auto_trading.engine import TestnetAutoTrader
+from app.auto_trading.maintenance import GATE_DIR, MaintenanceGate
 from app.auto_trading.state_store import AutoTradeStateStore, AutoTradingHalted
 from app.execution.binance_spot_protection import BinanceSpotProtectiveExitService
 from app.execution.binance_spot_protection_guard import BinanceSpotProtectionGuard
@@ -127,6 +128,7 @@ def build_traders(args: argparse.Namespace) -> list[TestnetAutoTrader]:
         position_store=position_store,
         state_store=AutoTradeStateStore(_strategy_state_path(args.state_store, "baseline")),
         notifier=notifier,
+        maintenance_gate=MaintenanceGate(GATE_DIR),
         symbol=args.symbol,
         timeframe=args.timeframe,
         entry_notional_usdt=baseline_notional,
@@ -140,6 +142,7 @@ def build_traders(args: argparse.Namespace) -> list[TestnetAutoTrader]:
         position_store=position_store,
         state_store=AutoTradeStateStore(_strategy_state_path(args.state_store, "triple-ema")),
         notifier=notifier,
+        maintenance_gate=MaintenanceGate(GATE_DIR),
         symbol=args.symbol,
         timeframe=args.timeframe,
         entry_notional_usdt=triple_notional,
