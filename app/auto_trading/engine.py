@@ -236,7 +236,9 @@ class TestnetAutoTrader:
     ) -> dict[str, Any]:
         # Exits never acquire this entry-only interlock.
         if self.maintenance_gate is None:
-            return self._enter_position_admitted(signal=signal, candle_ms=candle_ms, notional_usdt=notional_usdt)
+            return self._enter_position_admitted(
+                signal=signal, candle_ms=candle_ms, notional_usdt=notional_usdt,
+            )
         with self.maintenance_gate.entry_permission() as mode:
             if mode != "NORMAL":
                 if mode == "DRAIN":
@@ -249,7 +251,9 @@ class TestnetAutoTrader:
                     "candle_ms": candle_ms,
                     "maintenance_mode": mode,
                 }
-            return self._enter_position_admitted(signal=signal, candle_ms=candle_ms, notional_usdt=notional_usdt)
+            return self._enter_position_admitted(
+                signal=signal, candle_ms=candle_ms, notional_usdt=notional_usdt,
+            )
 
     def _enter_position_admitted(
         self,
