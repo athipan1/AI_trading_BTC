@@ -357,7 +357,9 @@ def runtime_operations(
     return {
         "schema_version": 1, "generated_at": now.isoformat(),
         "read_only": True, "trade_execution": False, "promotion_allowed": False,
-        "maintenance": maintenance_readiness(maintenance_dir if maintenance_dir is not None else GATE_DIR, now),
+        "maintenance": maintenance_readiness(
+            maintenance_dir if maintenance_dir is not None else GATE_DIR, now,
+        ),
         "health": section(root, "runtime-health", now, recovery=False),
         "recovery": section(root, "runtime-recovery", now, recovery=True),
     }
