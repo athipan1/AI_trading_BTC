@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.auto_trading.maintenance import ATTEMPT_FILES, GATE_DIR, POSITION_FILES
 from app.monitoring.runtime_health import SERVICES
 from app.monitoring.runtime_recovery import COOLDOWN_SECONDS, MAX_ATTEMPTS, TARGETS, WINDOW_SECONDS
 
@@ -236,13 +237,127 @@ def section(root: Path, name: str, now: datetime, *, recovery: bool) -> dict[str
     return result
 
 
-def runtime_operations(root: Path | None = None, *, now: datetime | None = None) -> dict[str, Any]:
+MAINTENANCE_EVIDENCE = "exchange-readiness.json"
+MAINTENANCE_MAX_BYTES = 8192
+MAINTENANCE_MAX_AGE = 120
+MAINTENANCE_COUNT_KEYS = (
+    "spot_open_orders", "spot_open_lists", "futures_positions",
+    "futures_open_orders", "futures_algo_orders",
+)
+
+
+def maintenance_readiness(directory: Path, now: datetime) -> dict[str, Any]:
+    """Project fixed fields only; no exchange calls, locks or lifecycle actions."""
+    mode = "UNKNOWN"
+    freshness = "NOT_CONFIGURED"
+    started = checked = None
+    evidence: dict[str, Any] = {}
+    try:
+        with private_directory(directory) as fd:
+            with private_read(fd, "entry.lock"):
+                pass
+            with private_read(fd, "mode") as mode_fd:
+                mode = {b"DRAIN\n": "DRAIN", b"NORMAL\n": "NORMAL"}.get(
+                    os.read(mode_fd, 32), "UNKNOWN",
+                )
+            with private_read(fd, MAINTENANCE_EVIDENCE) as source:
+                with os.fdopen(os.dup(source), "rb") as stream:
+                    raw = stream.read(MAINTENANCE_MAX_BYTES + 1)
+            if len(raw) > MAINTENANCE_MAX_BYTES:
+                raise ValueError("oversized evidence")
+            evidence = json.loads(raw)
+            if not isinstance(evidence, dict) or type(evidence.get("schema_version")) is not int:
+                raise ValueError("invalid evidence")
+            if evidence["schema_version"] != 1:
+                raise ValueError("unsupported evidence")
+            started = timestamp(evidence.get("started_at"))
+            checked = timestamp(evidence.get("checked_at"))
+            if started is None or checked is None:
+                raise ValueError("invalid timestamps")
+            freshness = "FRESH" if (
+                started <= checked <= now and (now - started).total_seconds() <= MAINTENANCE_MAX_AGE
+            ) else "STALE"
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError):
+        freshness = "UNAVAILABLE"
+        evidence = {}
+        started = checked = None
+    exchange = mapping(evidence.get("exchange")) if freshness == "FRESH" else {}
+    counts = {key: number(exchange.get(key), 10000) for key in MAINTENANCE_COUNT_KEYS}
+    inventory = exchange.get("spot_btc_inventory")
+    inventory = inventory if type(inventory) is bool else None
+    verified = all(value is not None for value in (*counts.values(), inventory))
+    local = mapping(evidence.get("local")) if freshness == "FRESH" else {}
+    positions = mapping(local.get("positions"))
+    attempts = mapping(local.get("attempts"))
+    local_positions = {
+        name: {
+            "unresolved": number(mapping(positions.get(name)).get("unresolved")),
+            "closed_reconciliation_unconfirmed": number(
+                mapping(positions.get(name)).get("closed_reconciliation_unconfirmed"),
+            ),
+        }
+        for name in POSITION_FILES
+    }
+    local_attempts = {
+        name: {
+            "attempt": enum(mapping(attempts.get(name)).get("attempt"),
+                            {"NONE", "FINALIZED", "SUBMITTING", "ACKED", "UNCERTAIN"}),
+            "halted": (
+                mapping(attempts.get(name))["halted"]
+                if type(mapping(attempts.get(name)).get("halted")) is bool else None
+            ),
+        }
+        for name in ATTEMPT_FILES
+    }
+    local_clear = all(
+        row["unresolved"] == 0 and row["closed_reconciliation_unconfirmed"] == 0
+        for row in local_positions.values()
+    ) and all(
+        row["halted"] is False and row["attempt"] in {"NONE", "FINALIZED"}
+        for row in local_attempts.values()
+    )
+    reasons = []
+    if mode != "DRAIN":
+        reasons.append("DRAIN_NOT_REQUESTED")
+    if not verified:
+        reasons.append("EXCHANGE_EVIDENCE_INCOMPLETE")
+    if any(value is not None and value > 0 for value in counts.values()):
+        reasons.append("EXCHANGE_EXPOSURE_OR_ORDERS")
+    if inventory is True:
+        reasons.append("SPOT_BTC_INVENTORY_PRESENT")
+    if not local_clear:
+        reasons.append("LOCAL_STATE_NOT_CLEAR")
+    futures_local = local_positions[POSITION_FILES[1]]["unresolved"]
+    if futures_local is not None and counts["futures_positions"] is not None:
+        if futures_local != counts["futures_positions"]:
+            reasons.append("FUTURES_COUNT_MISMATCH")
+    reasons.extend(["RUNTIME_ADOPTION_UNVERIFIED", "RESEARCH_JOB_UNVERIFIED", "OPERATOR_REVIEW_REQUIRED"])
+    return {
+        "requested_mode": mode, "freshness": freshness,
+        "started_at": started.isoformat() if started else None,
+        "checked_at": checked.isoformat() if checked else None,
+        "exchange_verified": verified,
+        "exchange": {**counts, "spot_btc_inventory": inventory},
+        "local_positions": local_positions, "local_attempts": local_attempts,
+        "local_state_clear": local_clear,
+        "runtime_adoption_verified": False, "research_job_verified": False,
+        "readiness": "BLOCKED", "restart_authorized": False,
+        "blockers": reasons,
+    }
+
+
+def runtime_operations(
+    root: Path | None = None, *, now: datetime | None = None, maintenance_dir: Path | None = None,
+) -> dict[str, Any]:
     """Only fixed-name read-only opens; no marker/lock creation, probes or lifecycle calls."""
     root = root if root is not None else Path.home() / ".local/state/btc-hermes"
     now = now if now is not None else datetime.now(UTC)
     return {
         "schema_version": 1, "generated_at": now.isoformat(),
         "read_only": True, "trade_execution": False, "promotion_allowed": False,
+        "maintenance": maintenance_readiness(maintenance_dir if maintenance_dir is not None else GATE_DIR, now),
         "health": section(root, "runtime-health", now, recovery=False),
         "recovery": section(root, "runtime-recovery", now, recovery=True),
     }
