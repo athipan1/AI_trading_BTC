@@ -24,7 +24,24 @@ type Source = {
   check_age_seconds: number | null;
   history: Event[];
 };
+type Maintenance = {
+  requested_mode: "NORMAL" | "DRAIN" | "UNKNOWN";
+  freshness: string;
+  checked_at: string | null;
+  exchange_verified: boolean;
+  exchange: Record<string, number | boolean | null>;
+  local_positions: Record<string, { unresolved: number | null; closed_reconciliation_unconfirmed: number | null }>;
+  local_attempts: Record<string, { attempt: string; halted: boolean | null }>;
+  local_state_clear: boolean;
+  runtime_adoption_verified: boolean;
+  research_job_verified: boolean;
+  readiness: "BLOCKED";
+  restart_authorized: false;
+  blockers: string[];
+};
+
 type Operations = {
+  maintenance?: Maintenance;
   schema_version: number;
   generated_at: string;
   read_only: boolean;
@@ -104,6 +121,80 @@ function History({ rows, locale, recovery }: { rows: Event[]; locale: Locale; re
   );
 }
 
+const MAINTENANCE_BLOCKERS: Record<string, [string, string]> = {
+  DRAIN_NOT_REQUESTED: ["ยังไม่ได้ขอ Drain Mode", "Drain not requested"],
+  EXCHANGE_EVIDENCE_INCOMPLETE: ["หลักฐาน Exchange ไม่ครบหรือหมดอายุ", "Exchange evidence incomplete or expired"],
+  EXCHANGE_EXPOSURE_OR_ORDERS: ["พบ Position หรือ Order บน Exchange", "Exchange exposure or orders present"],
+  SPOT_BTC_INVENTORY_PRESENT: ["พบ BTC ในบัญชี Spot (อาจเป็นสินทรัพย์หรือเศษคงเหลือ)", "Spot BTC inventory present (may be dust or holdings)"],
+  LOCAL_STATE_NOT_CLEAR: ["Local State ยังไม่พร้อม", "Local state not clear"],
+  FUTURES_COUNT_MISMATCH: ["จำนวน Futures Position ไม่ตรงกัน", "Futures position count mismatch"],
+  RUNTIME_ADOPTION_UNVERIFIED: ["ยังไม่ยืนยันว่า Engine ใช้ Drain Mode", "Runtime adoption unverified"],
+  RESEARCH_JOB_UNVERIFIED: ["ยังไม่ยืนยันว่า Research Job หยุดทำงาน", "Research job unverified"],
+  OPERATOR_REVIEW_REQUIRED: ["ต้องให้ผู้ดูแลตรวจสอบก่อน Restart", "Operator review required"],
+};
+const MAINTENANCE_COUNTS: [string, string, string][] = [
+  ["spot_open_orders", "Spot Open Orders", "Spot Open Orders"],
+  ["spot_open_lists", "Spot Order Lists (ทั้งบัญชี)", "Spot order lists (account-wide)"],
+  ["futures_positions", "Futures Positions", "Futures Positions"],
+  ["futures_open_orders", "Futures Open Orders", "Futures Open Orders"],
+  ["futures_algo_orders", "Futures Conditional Orders", "Futures Conditional Orders"],
+];
+const POSITION_NAMES: [string, string][] = [
+  ["binance-testnet-positions.json", "Spot"],
+  ["binance-futures-testnet-short-positions.json", "Futures Short"],
+];
+const ATTEMPT_NAMES: [string, string][] = [
+  ["binance-testnet-auto-baseline.json", "Baseline"],
+  ["binance-testnet-auto-triple-ema.json", "Triple EMA Long"],
+  ["binance-futures-testnet-short-auto.json", "Triple EMA Short"],
+];
+const safeCount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : "—";
+
+function MaintenancePanel({ value, locale }: { value?: Maintenance; locale: Locale }) {
+  const th = locale === "th";
+  const fresh = value?.freshness === "FRESH";
+  const valid = value?.readiness === "BLOCKED" && value.restart_authorized === false;
+  const m = valid ? value : undefined;
+  const current = fresh && m ? m : undefined;
+  const mode = m?.requested_mode === "DRAIN" ? "DRAIN" : m?.requested_mode === "NORMAL" ? "NORMAL" : "UNKNOWN";
+  return (
+    <section data-maintenance-panel className="min-w-0 space-y-2 rounded border border-cyan-300/25 p-2">
+      <h3 className="font-semibold">{th ? "ศูนย์เตรียมบำรุงรักษา" : "Maintenance Readiness Center"}</h3>
+      <div className="grid grid-cols-2 gap-2">
+        <div className="rounded border border-cyan-300/20 p-2">
+          <div>{th ? "โหมดที่ตั้งค่าไว้" : "Requested mode"}</div>
+          <strong className="text-amber-200">{mode}</strong>
+          <div>{th ? "ไม่ยืนยันว่า Engine รับรู้แล้ว" : "Not runtime adoption proof"}</div>
+        </div>
+        <div className="rounded border border-amber-300/30 p-2">
+          <div>{th ? "ความพร้อม Restart" : "Restart readiness"}</div>
+          <strong className="text-amber-200">BLOCKED</strong>
+          <div>{th ? "อ่านอย่างเดียว" : "Read-only"}</div>
+        </div>
+      </div>
+      <div>{th ? "หลักฐาน Exchange / Local" : "Exchange / local evidence"}: {m?.freshness ?? "UNAVAILABLE"} · {stamp(m?.checked_at ?? null, locale)}</div>
+      <div className="text-cyan-100/60">{th ? "ข้อมูลจากคำสั่งตรวจสอบของผู้ดูแล ไม่ใช่การตรวจสดทุกครั้งที่เปิดหน้าเว็บ" : "Operator-collected evidence, not live exchange polling."}</div>
+      <div>{th ? "ตรวจ Exchange ครบ" : "Exchange checks complete"}: {current?.exchange_verified === true ? (th ? "ใช่" : "YES") : (th ? "ยังไม่ยืนยัน" : "UNVERIFIED")}</div>
+      {MAINTENANCE_COUNTS.map(([key, labelTh, labelEn]) => (
+        <div key={key} className="flex flex-wrap justify-between gap-1"><span>{th ? labelTh : labelEn}</span><strong>{safeCount(current?.exchange?.[key])}</strong></div>
+      ))}
+      <div>{th ? "BTC คงเหลือ Spot" : "Spot BTC inventory"}: {current?.exchange?.spot_btc_inventory === true ? (th ? "พบ" : "PRESENT") : current?.exchange?.spot_btc_inventory === false ? (th ? "ไม่พบ" : "NONE") : "—"}</div>
+      <div className="border-t border-cyan-300/20 pt-2 font-semibold">{th ? "Local State ณ เวลาตรวจ" : "Local state at check time"}</div>
+      {POSITION_NAMES.map(([key, label]) => (
+        <div key={key} className="flex flex-wrap justify-between gap-1"><span>{label} · {th ? "ยังไม่สิ้นสุด / รอกระทบยอด" : "Unresolved / unreconciled"}</span><strong>{safeCount(current?.local_positions?.[key]?.unresolved)} / {safeCount(current?.local_positions?.[key]?.closed_reconciliation_unconfirmed)}</strong></div>
+      ))}
+      {ATTEMPT_NAMES.map(([key, label]) => (
+        <div key={key} className="flex flex-wrap justify-between gap-1"><span>{label}</span><strong>{current?.local_attempts?.[key]?.attempt ?? "—"}{current?.local_attempts?.[key]?.halted === true ? " · HALTED" : ""}</strong></div>
+      ))}
+      <div className="border-t border-cyan-300/20 pt-2 font-semibold">{th ? "เหตุผลที่ยังไม่พร้อม" : "Restart blockers"}</div>
+      {Array.isArray(m?.blockers) ? m.blockers.filter((key) => Object.prototype.hasOwnProperty.call(MAINTENANCE_BLOCKERS, key)).map((key) => (
+        <div key={key} className="text-amber-200">{MAINTENANCE_BLOCKERS[key][th ? 0 : 1]}</div>
+      )) : <div className="text-amber-200">{th ? "ยังไม่มีหลักฐานที่ตรวจสอบได้" : "Evidence unavailable"}</div>}
+      <div className="text-cyan-100/60">{th ? "ไม่มีคำสั่ง Restart หรือ Resume จากหน้าจอนี้" : "No restart or resume controls on this panel."}</div>
+    </section>
+  );
+}
+
 export function RuntimeOperationsPanel({ locale }: { locale: Locale }) {
   const [data, setData] = useState<Operations | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -165,6 +256,7 @@ export function RuntimeOperationsPanel({ locale }: { locale: Locale }) {
         </div>
       ) : (
         <>
+          <MaintenancePanel value={data?.maintenance} locale={locale} />
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded border border-cyan-300/25 p-2">
               <div>{th ? "บริการปกติ" : "Healthy services"}</div>
