@@ -99,3 +99,15 @@ Test missing/malformed/private-file state, lock contention, mode persistence,
 Spot/Futures entry blocking, explicit resume and preserved exits. Actual
 Termux flock, file ownership, state layout and safe first deployment remain
 required. Do not submit an order solely to exercise this feature.
+
+### Android hardlink fixture compatibility (5.9.0.6.1)
+
+Native Android Python may lack os.link (Path.hardlink_to raises
+UnsupportedOperation). The real hardlink fixture skips only when the
+primitive is absent, unimplemented, or reports ENOSYS/EOPNOTSUPP.
+Linux CI retains the real hardlink fixture. Four portable tests exercise
+the unchanged production st_nlink guard on both mode and entry.lock,
+with zero and multiple links, even on hosts unable to create hardlinks.
+Other errors still fail the test. Expect no failures; on the observed
+Termux build one native hardlink case may skip. This is a test-only
+compatibility correction, not a relaxation of the maintenance interlock.
