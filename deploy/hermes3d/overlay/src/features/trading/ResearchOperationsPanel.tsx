@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { RuntimeOperationsPanel } from "./RuntimeOperationsPanel";
 
 const OPERATIONS_URL = "/api/trading-runtime?resource=research-operations";
 const OFFICE_LOCALE_STORAGE_KEY = "hermes3d-office-locale";
@@ -438,14 +439,14 @@ export function ResearchOperationsPanel() {
   const [status, setStatus] = useState<PanelStatus>("loading");
   const [locale, setLocale] = useState<OfficeLocale>("th");
   const [expanded, setExpanded] = useState(false);
-  const [researchTab, setResearchTab] = useState<"v1" | "v2" | "portfolio">("v1");
+  const [researchTab, setResearchTab] = useState<"v1" | "v2" | "portfolio" | "runtime">("v1");
 
   const refresh = useCallback(async () => {
+    setLocale(readOfficeLocale());
     try {
       const response = await fetch(OPERATIONS_URL, { cache: "no-store" });
       if (!response.ok) throw new Error("research operations request failed: " + response.status);
       setOperations((await response.json()) as ResearchOperations);
-      setLocale(readOfficeLocale());
       setStatus("ready");
     } catch {
       setStatus("error");
@@ -508,9 +509,8 @@ export function ResearchOperationsPanel() {
           id="research-operations-panel-body"
           className="pointer-events-auto mt-1 max-h-[min(66dvh,34rem)] overflow-y-auto rounded-md border border-violet-400/30 bg-black/88 p-2.5 leading-4 shadow-xl backdrop-blur"
         >
-          {status === "error" ? <div className="text-red-200">{labels.unavailable}</div> : (
-            <>
-              <div role="tablist" aria-label="Research version" className="mb-2 flex gap-1">
+          <>
+              <div role="tablist" aria-label={locale === "th" ? "ศูนย์ปฏิบัติการ" : "Operations tabs"} className="mb-2 grid grid-cols-2 gap-1">
                 <button type="button" role="tab" aria-selected={researchTab === "v1"}
                   className={`min-h-9 flex-1 rounded border px-2 ${researchTab === "v1" ? "border-cyan-300 text-cyan-100" : "border-slate-600 text-cyan-100/60"}`}
                   onClick={() => setResearchTab("v1")}>{labels.v1Tab}</button>
@@ -520,8 +520,13 @@ export function ResearchOperationsPanel() {
                 <button type="button" role="tab" aria-selected={researchTab === "portfolio"}
                   className={`min-h-9 flex-1 rounded border px-2 ${researchTab === "portfolio" ? "border-cyan-300 text-cyan-100" : "border-slate-600 text-cyan-100/60"}`}
                   onClick={() => setResearchTab("portfolio")}>{locale === "th" ? "พอร์ต OOS" : "Portfolio"}</button>
+                <button type="button" role="tab" aria-selected={researchTab === "runtime"}
+                  className={`min-h-9 flex-1 rounded border px-2 ${researchTab === "runtime" ? "border-cyan-300 text-cyan-100" : "border-slate-600 text-cyan-100/60"}`}
+                  onClick={() => setResearchTab("runtime")}>{locale === "th" ? "ระบบ Runtime" : "Runtime"}</button>
               </div>
-              {researchTab === "v1" ? (
+              {researchTab === "runtime" ? (
+                <RuntimeOperationsPanel locale={locale} />
+              ) : status === "error" ? <div className="text-red-200">{labels.unavailable}</div> : researchTab === "v1" ? (
               <>
               <section data-research-operations-summary>
                 <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
@@ -643,8 +648,7 @@ export function ResearchOperationsPanel() {
                   <div className="border-t border-violet-300/20 pt-2 text-amber-200">{labels.noPromotion}</div>
                 </section>
               )}
-            </>
-          )}
+          </>
         </div>
       ) : null}
     </aside>

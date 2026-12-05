@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any, Protocol
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.integrations.hermes3d.events import Hermes3DEventStream
 
@@ -44,6 +44,7 @@ def build_hermes3d_router(
     trade_history_reader: Hermes3DTradeHistoryReader | None = None,
     validation_simulator: Hermes3DValidationSimulator | None = None,
     validation_simulator_enabled: bool = False,
+    runtime_operations_reader: Callable[[], dict[str, Any]] | None = None,
 ) -> APIRouter:
     router = APIRouter(tags=["hermes3d"])
 
@@ -68,6 +69,12 @@ def build_hermes3d_router(
             payload = dict(payload)
             payload["research_promotion"] = promotion_reader.snapshot()
         return payload
+
+    if runtime_operations_reader is not None:
+
+        @router.get("/runtime-operations")
+        def runtime_operations() -> JSONResponse:
+            return JSONResponse(runtime_operations_reader(), headers={"Cache-Control": "no-store"})
 
     if analytics_reader is not None:
 

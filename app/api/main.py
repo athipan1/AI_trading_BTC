@@ -13,6 +13,7 @@ from app.integrations.hermes3d.journal import Hermes3DEventJournal
 from app.integrations.hermes3d.production_projection import Hermes3DProductionJournalStateProjection
 from app.integrations.hermes3d.quant_analytics import Hermes3DQuantAnalyticsProjection
 from app.integrations.hermes3d.router import build_hermes3d_router
+from app.integrations.hermes3d.runtime_operations import runtime_operations
 from app.integrations.hermes3d.simulator import Hermes3DValidationEventSimulator
 from app.integrations.hermes3d.trade_history import Hermes3DTradeHistoryProjection
 from app.market_data.service import MarketDataError, MarketDataService
@@ -109,6 +110,7 @@ app.include_router(
         trade_history_reader=hermes3d_trade_history,
         validation_simulator=hermes3d_validation_simulator,
         validation_simulator_enabled=settings.hermes3d_validation_simulator_enabled,
+        runtime_operations_reader=runtime_operations,
     )
 )
 app.include_router(
