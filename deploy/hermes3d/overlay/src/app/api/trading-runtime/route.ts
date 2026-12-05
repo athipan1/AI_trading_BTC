@@ -11,6 +11,7 @@ const ALLOWED_RESOURCES = new Set([
   "history",
   "events",
   "research-operations",
+  "runtime-operations",
 ]);
 
 const normalizeRuntimeUrl = (value: string): string => {
@@ -29,7 +30,7 @@ export async function GET(request: NextRequest) {
   const resource = request.nextUrl.searchParams.get("resource") ?? "state";
   if (!ALLOWED_RESOURCES.has(resource)) {
     return NextResponse.json(
-      { error: "Trading Room is read-only. Allowed resources: health, state, registry, analytics, history, events, research-operations." },
+      { error: "Trading Room is read-only. Allowed resources: health, state, registry, analytics, history, events, research-operations, runtime-operations." },
       { status: 400 }
     );
   }
