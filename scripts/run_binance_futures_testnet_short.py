@@ -6,6 +6,7 @@ import os
 import time
 
 from app.auto_trading.futures_short_engine import FuturesShortAutoTrader
+from app.auto_trading.maintenance import GATE_DIR, MaintenanceGate
 from app.auto_trading.state_store import AutoTradeStateStore, AutoTradingHalted
 from app.execution.binance_futures_testnet import BinanceFuturesTestnetBroker
 from app.integrations.hermes3d.journal import Hermes3DEventJournal
@@ -98,6 +99,7 @@ def build_trader(args: argparse.Namespace) -> FuturesShortAutoTrader:
         position_store=PositionStore(args.position_store),
         state_store=AutoTradeStateStore(args.state_store),
         notifier=notifier,
+        maintenance_gate=MaintenanceGate(GATE_DIR),
         symbol=args.symbol,
         timeframe=args.timeframe,
         entry_notional_usdt=entry_notional,
