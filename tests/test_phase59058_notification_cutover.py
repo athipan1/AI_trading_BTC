@@ -92,3 +92,42 @@ def test_cli_confirmed_only_on_ack(monkeypatch: pytest.MonkeyPatch, capsys: pyte
     notifier.send_text.return_value = {"sent": False}
     assert cutover.main() == 1
     assert '"synthetic_delivery": "unconfirmed"' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("loader", [
+    b"/system/bin/linker64",
+    b"/apex/com.android.runtime/bin/linker64",
+    b"/system/bin/linker",
+    b"/apex/com.android.runtime/bin/linker",
+])
+def test_android_linker_process(tmp_path: Path, loader: bytes) -> None:
+    root = tmp_path / "repo"
+    proc = tmp_path / "proc"
+    name, script = next(iter(cutover.PRODUCERS.items()))
+    directory = make_process(root, proc, name, script)
+    argv = [loader, b"/data/data/com.termux/files/usr/bin/python3.12", script.encode(), b""]
+    (directory / "cmdline").write_bytes(b"\0".join(argv))
+    assert cutover.check_process(root, proc, name, script, CHANNEL, retired=True) == []
+    (directory / "environ").write_bytes(b"BTC_NOTIFICATION_CHANNEL=LINE\0")
+    assert cutover.check_process(root, proc, name, script, CHANNEL, retired=False) == [
+        "wrong_notification_mode", "alert_channel_mismatch",
+    ]
+
+
+@pytest.mark.parametrize("prefix", [
+    [b"bash", b"python"],
+    [b"/tmp/linker64", b"/data/data/com.termux/files/usr/bin/python"],
+    [b"/system/bin/linker64", b"/tmp/python"],
+    [b"/system/bin/linker64", b"/data/data/com.termux/files/usr/bin/bash"],
+    [b"bash"],
+    [b"python", b"-c"],
+])
+def test_reject_unrecognized_process_prefix(tmp_path: Path, prefix: list[bytes]) -> None:
+    script = "scripts/run_binance_testnet_auto.py"
+    assert not cutover.matches_process([*prefix, script.encode()], tmp_path, script)
+
+
+def test_exact_script_path_required(tmp_path: Path) -> None:
+    script = "scripts/run_binance_testnet_auto.py"
+    assert cutover.matches_process([b"python3.12", str(tmp_path / script).encode()], tmp_path, script)
+    assert not cutover.matches_process([b"python", b"/tmp/" + script.encode()], tmp_path, script)
