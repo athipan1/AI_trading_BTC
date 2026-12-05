@@ -36,6 +36,7 @@ AI commands: ai-enable|ai-disable|ai-start|ai-stop|ai-restart|ai-status.
 Exporter commands: exporter-start|exporter-stop|exporter-restart|exporter-status.
 Health commands: health-start|health-stop|health-disable|health-restart|health-status.
 Recovery commands: recovery-start|recovery-stop|recovery-disable|recovery-status|recovery-reset.
+Native maintenance: maintenance-preflight (read-only; full restart blocked pending safe handoff).
 Docker Compose is
 preferred on Linux/VPS. Existing Termux installations fall back to the
 native/proot runtime.
@@ -475,6 +476,32 @@ termux_recovery_optional() {
   fi
 }
 
+termux_maintenance_preflight() (
+  load_env
+  export PYTHONPATH="$REPO_ROOT"
+  cd "$REPO_ROOT"
+  local research_lock
+  # Use the same trusted shell config as the daily runner. Never print config values.
+  if research_lock="$(
+    [[ -f "$PHASE562_CONFIG" ]] || exit 1
+    source "$PHASE562_CONFIG" >/dev/null 2>&1 || exit 1
+    [[ "${REPO_DIR:-}" == "$REPO_ROOT" && "${RESEARCH_DIR:-}" == /* ]] || exit 1
+    printf '%s' "${LOCK_DIR:-$RESEARCH_DIR/.phase562_daily.lock}"
+  )"; then
+    python -m app.auto_trading.guarded_update preflight --research-lock "$research_lock"
+  else
+    python -m app.auto_trading.guarded_update preflight
+  fi
+)
+
+termux_guarded_restart() {
+  # Phase 5.9.0.6.3 deliberately refuses full-stack restart until a
+  # quiescence/termination handshake is available. Never fall through to stop.
+  echo "Full native restart blocked: maintenance lifecycle handoff is not implemented." >&2
+  termux_maintenance_preflight || true
+  return 1
+}
+
 termux_start() {
   load_env
   require_env
@@ -599,6 +626,7 @@ case "$BACKEND:$COMMAND" in
   docker:start) docker_start ;;
   docker:stop) docker_stop ;;
   docker:restart) docker_stop; docker_start ;;
+  docker:maintenance-preflight) echo "Guarded update preflight is native Termux-only." >&2; exit 2 ;;
   docker:status) docker_status ;;
   docker:logs) docker_logs ;;
   docker:doctor) docker_doctor ;;
@@ -633,7 +661,8 @@ case "$BACKEND:$COMMAND" in
   termux:ai-status) termux_restricted_client status ;;
   termux:start) termux_start ;;
   termux:stop) termux_stop ;;
-  termux:restart) termux_stop && termux_start ;;
+  termux:restart) termux_guarded_restart ;;
+  termux:maintenance-preflight) termux_maintenance_preflight ;;
   termux:status) termux_status ;;
   termux:logs) termux_logs ;;
   termux:doctor) termux_doctor ;;
