@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -83,6 +84,30 @@ def process_start(stat: bytes) -> bytes:
     return fields[19]
 
 
+_ANDROID_LINKERS = frozenset({
+    b"/system/bin/linker",
+    b"/system/bin/linker64",
+    b"/apex/com.android.runtime/bin/linker",
+    b"/apex/com.android.runtime/bin/linker64",
+})
+_PYTHON = re.compile(rb"python(?:3(?:\.[0-9]+)?)?\Z")
+
+
+def matches_process(args: list[bytes], root: Path, script: str) -> bool:
+    """Accept a direct Python invocation or one explicit Android linker prefix."""
+    if not args:
+        return False
+    offset = 1 if args[0] in _ANDROID_LINKERS else 0
+    if len(args) <= offset + 1:
+        return False
+    interpreter = args[offset]
+    if not _PYTHON.fullmatch(os.path.basename(interpreter)):
+        return False
+    if offset and not interpreter.startswith(b"/data/data/com.termux/files/usr/bin/"):
+        return False
+    return args[offset + 1] in {os.fsencode(script), os.fsencode(root / script)}
+
+
 def check_process(
     root: Path, proc: Path, name: str, script: str, channel_id: str, *, retired: bool,
 ) -> list[str]:
@@ -94,7 +119,7 @@ def check_process(
         directory = proc / str(int(pid))
         before = process_start(bounded_read(directory / "stat", 4096))
         args = bounded_read(directory / "cmdline").split(b"\0")
-        if len(args) < 2 or args[1] not in {os.fsencode(script), os.fsencode(root / script)}:
+        if not matches_process(args, root, script):
             return ["unexpected_process"]
         if (directory / "cwd").resolve(strict=True) != root:
             return ["unexpected_checkout"]
