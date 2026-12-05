@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -57,7 +58,9 @@ def test_orphaned_position_is_not_flat(tmp_path: Path) -> None:
     assert not guarded_update.orphan_free(tmp_path)
 
 
-def test_adoption_uses_actual_pid_mode_inode_and_freshness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_adoption_uses_actual_pid_mode_inode_and_freshness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     gate = MaintenanceGate(tmp_path / "maintenance")
     gate.enable()
     runtime_adoption.publish_adoption("spot-auto", gate)
@@ -85,7 +88,9 @@ def test_adoption_uses_actual_pid_mode_inode_and_freshness(tmp_path: Path, monke
     assert status() == "UNVERIFIED"
 
 
-def test_adoption_write_failure_does_not_interrupt_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_adoption_write_failure_does_not_interrupt_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     gate = MaintenanceGate(tmp_path / "maintenance")
     gate.enable()
 
@@ -97,7 +102,9 @@ def test_adoption_write_failure_does_not_interrupt_engine(tmp_path: Path, monkey
     assert gate.status() == "DRAIN"
 
 
-def test_no_adoption_from_missing_or_world_readable_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_adoption_from_missing_or_world_readable_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     gate = MaintenanceGate(tmp_path / "maintenance")
     gate.enable()
     monkeypatch.setattr(runtime_adoption, "native_identity", lambda *args: (123, "42"))
@@ -145,7 +152,9 @@ def test_native_restart_refuses_even_if_preflight_exits_zero(tmp_path: Path) -> 
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     python = fake_bin / "python"
-    python.write_text("#!/bin/sh\nprintf 'PREFLIGHT_ONLY\\n'\nexit 0\n")
+    shell = shutil.which("sh")
+    assert shell is not None
+    python.write_text(f"#!{shell}\nprintf 'PREFLIGHT_ONLY\\n'\nexit 0\n")
     python.chmod(0o700)
     env = {
         **os.environ, "BTC_STACK_BACKEND": "termux",
