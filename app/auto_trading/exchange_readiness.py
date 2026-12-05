@@ -15,14 +15,10 @@ from typing import Any
 from app.auto_trading.maintenance import GATE_DIR, ROOT, MaintenanceGate, local_state
 from app.execution.binance_futures_testnet import BinanceFuturesTestnetBroker
 from app.execution.binance_testnet import BinanceTestnetBroker
-from app.integrations.hermes3d.runtime_operations import private_directory, private_read
-
-EVIDENCE = "exchange-readiness.json"
-MAX_BYTES = 8192
-MAX_AGE_SECONDS = 120
-COUNT_KEYS = (
-    "spot_open_orders", "spot_open_lists", "futures_positions",
-    "futures_open_orders", "futures_algo_orders",
+from app.integrations.hermes3d.runtime_operations import (
+    MAINTENANCE_COUNT_KEYS,
+    MAINTENANCE_EVIDENCE,
+    private_directory,
 )
 
 
@@ -82,7 +78,7 @@ def futures_positions(value: object) -> int:
 
 def observe(spot: BinanceTestnetBroker | None, futures: BinanceFuturesTestnetBroker | None) -> dict[str, Any]:
     """Fixed GET requests only. Never expose payloads, credentials or error strings."""
-    result: dict[str, Any] = dict.fromkeys((*COUNT_KEYS, "spot_btc_inventory"))
+    result: dict[str, Any] = dict.fromkeys((*MAINTENANCE_COUNT_KEYS, "spot_btc_inventory"))
     probes: list[tuple[str, Callable[[], Any]]] = []
     if spot is not None:
         probes.extend([
@@ -130,7 +126,7 @@ def save_evidence(directory: Path, observation: dict[str, Any], started: datetim
                 }, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(Path(name).name, EVIDENCE, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            os.replace(Path(name).name, MAINTENANCE_EVIDENCE, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
             os.fsync(dir_fd)
         finally:
             Path(name).unlink(missing_ok=True)
