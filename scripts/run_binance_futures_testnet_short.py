@@ -7,6 +7,7 @@ import time
 
 from app.auto_trading.futures_short_engine import FuturesShortAutoTrader
 from app.auto_trading.maintenance import GATE_DIR, MaintenanceGate
+from app.auto_trading.runtime_adoption import publish_adoption
 from app.auto_trading.state_store import AutoTradeStateStore, AutoTradingHalted
 from app.execution.binance_futures_testnet import BinanceFuturesTestnetBroker
 from app.integrations.hermes3d.journal import Hermes3DEventJournal
@@ -155,7 +156,14 @@ def main() -> None:
                 )
             )
 
+    default_scope = (
+        args.watch and args.symbol == "BTC/USDT" and args.timeframe == "1h"
+        and args.state_store == "state/binance-futures-testnet-short-auto.json"
+        and args.position_store == "state/binance-futures-testnet-short-positions.json"
+    )
     while True:
+        if default_scope and trader.maintenance_gate is not None:
+            publish_adoption("futures-short", trader.maintenance_gate)
         try:
             result = trader.run_once()
             trade_path.capture_result(result)
