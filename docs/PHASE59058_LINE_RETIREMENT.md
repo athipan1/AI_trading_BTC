@@ -131,3 +131,22 @@ The CLI returns exit 0 only for the requested checks, not a global retirement
 certificate. Its output contains fixed issue codes, no token, channel ID,
 command line or process environment. The optional test uses the existing
 router and trusted bot sender; no AI inference, order, or automatic retries.
+
+### Native Android linker compatibility (5.9.0.5.8.1)
+
+On native Termux the process command line may contain an Android linker
+before the Python interpreter, shifting the script argument from index 1
+to index 2. The verifier accepts the exact direct Python form or a single
+known Android system/APEX linker followed by a Python executable under
+the native Termux prefix. It still requires the exact script path,
+checkout, stable process start time and matching notification environment.
+Unknown wrappers are not accepted; arbitrary script-name searches are
+not an identity check.
+
+After updating the checkout, run the same read-only runtime verification.
+An old process can now report wrong_notification_mode and
+alert_channel_mismatch instead of unexpected_process. This is not a
+successful cutover: a safe reload and subsequent verification remain
+necessary. If unexpected_process persists, inspect only the launcher and
+interpreter identity locally; do not publish raw command lines or
+environments. Actual Termux acceptance is required.
