@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.auto_trading.maintenance import MaintenanceGate
 from app.auto_trading.state_store import AutoTradeStateStore, AutoTradingHalted
 from app.execution.binance_spot_protection_guard import BinanceSpotProtectionGuard
 from app.execution.binance_testnet import BinanceTestnetBroker
@@ -34,6 +35,7 @@ class TestnetAutoTrader:
         candle_limit: int = 120,
         strategy_id: str | None = None,
         protection_guard: BinanceSpotProtectionGuard | None = None,
+        maintenance_gate: MaintenanceGate | None = None,
     ) -> None:
         if entry_notional_usdt <= 0:
             raise ValueError("entry_notional_usdt must be positive")
@@ -44,6 +46,7 @@ class TestnetAutoTrader:
         self.risk_engine = risk_engine
         self.position_store = position_store
         self.state_store = state_store
+        self.maintenance_gate = maintenance_gate
         self.notifier = notifier
         self.symbol = symbol.upper()
         self.timeframe = timeframe
@@ -225,6 +228,30 @@ class TestnetAutoTrader:
         return fill_price * (1 + target_pct), stop_loss
 
     def _enter_position(
+        self,
+        *,
+        signal: TradeSignal,
+        candle_ms: int,
+        notional_usdt: float,
+    ) -> dict[str, Any]:
+        # Exits never acquire this entry-only interlock.
+        if self.maintenance_gate is None:
+            return self._enter_position_admitted(signal=signal, candle_ms=candle_ms, notional_usdt=notional_usdt)
+        with self.maintenance_gate.entry_permission() as mode:
+            if mode != "NORMAL":
+                if mode == "DRAIN":
+                    self.state_store.mark_candle_processed(candle_ms)
+                return {
+                    "event": "MAINTENANCE_ENTRY_BLOCKED",
+                    "strategy_id": self.strategy_id,
+                    "symbol": self.symbol,
+                    "timeframe": self.timeframe,
+                    "candle_ms": candle_ms,
+                    "maintenance_mode": mode,
+                }
+            return self._enter_position_admitted(signal=signal, candle_ms=candle_ms, notional_usdt=notional_usdt)
+
+    def _enter_position_admitted(
         self,
         *,
         signal: TradeSignal,
