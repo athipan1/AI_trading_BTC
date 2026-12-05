@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import errno
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -66,7 +69,17 @@ def test_invalid_mode_never_admits(tmp_path: Path, damage: str) -> None:
         mode.unlink()
         mode.symlink_to(tmp_path / "elsewhere")
     else:
-        (tmp_path / "alias").hardlink_to(mode)
+        link = getattr(os, "link", None)
+        if link is None:
+            pytest.skip("native hardlink creation unavailable; metadata rejection tested separately")
+        try:
+            link(mode, tmp_path / "alias")
+        except NotImplementedError:
+            pytest.skip("native hardlink creation unavailable; metadata rejection tested separately")
+        except OSError as exc:
+            if exc.errno not in {errno.ENOSYS, errno.EOPNOTSUPP}:
+                raise
+            pytest.skip("filesystem does not support hardlinks; metadata rejection tested separately")
     assert gate.status() == "UNAVAILABLE"
 
 
@@ -91,3 +104,32 @@ def test_status_rejects_invalid_or_unresolved_positions(tmp_path: Path, row: obj
         (tmp_path / name).write_text(json.dumps({"halted": False, "order_attempt": None}))
     (tmp_path / POSITION_FILES[0]).write_text(json.dumps([row]))
     assert local_state(tmp_path)["local_state_clear"] is False
+
+
+@pytest.mark.parametrize("name", ["mode", "entry.lock"])
+@pytest.mark.parametrize("link_count", [0, 2])
+def test_unsafe_link_metadata_rejected_without_os_link(
+    tmp_path: Path, name: str, link_count: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gate = MaintenanceGate(tmp_path / "maintenance")
+    gate.enable()
+    gate.resume()
+    assert gate.status() == "NORMAL"
+    target = (gate.directory / name).stat()
+    original_fstat = os.fstat
+
+    def simulated_fstat(fd: int) -> os.stat_result:
+        meta = original_fstat(fd)
+        if stat.S_ISREG(meta.st_mode) and (meta.st_dev, meta.st_ino) == (target.st_dev, target.st_ino):
+            fields = list(meta)
+            fields[stat.ST_NLINK] = link_count
+            return os.stat_result(fields)
+        return meta
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", simulated_fstat)
+        with gate.entry_permission() as mode:
+            assert mode == "UNAVAILABLE"
+        with pytest.raises(ValueError, match="unsafe maintenance file"):
+            gate.resume()
+    assert gate.status() == "NORMAL"
