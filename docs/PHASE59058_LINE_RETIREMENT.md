@@ -150,3 +150,23 @@ successful cutover: a safe reload and subsequent verification remain
 necessary. If unexpected_process persists, inspect only the launcher and
 interpreter identity locally; do not publish raw command lines or
 environments. Actual Termux acceptance is required.
+
+### Observed native Termux exec rewriting (5.9.0.5.8.2)
+
+Operator diagnostics showed argv[0] = python, argv[1] =
+/data/data/com.termux/files/usr/bin/python, argv[2] = the exact producer
+script, and /proc/PID/exe = /data/data/com.termux/files/usr/bin/python3.13
+for all four stack producers. This is not the explicit Android linker
+form. The verifier now recognizes that exact rewritten argv layout only
+when the executable link also identifies a Python binary directly inside
+the native Termux bin directory. Missing executable evidence fails closed.
+The original direct and Android linker forms remain supported.
+
+The initial process environment still needs the new configuration.
+Passing identity verification alone is not acceptance. Check both actual
+configuration files in clean notification-variable subshells before safe
+reload. A file named .env with trailing whitespace is not the real .env;
+do not source or commit it. Keep any necessary credential backups private.
+The root ignore rules cover accidental .env variants and state-backup
+directories without ignoring the tracked .env.example. These rules do not
+remove files or protect already tracked secrets.
