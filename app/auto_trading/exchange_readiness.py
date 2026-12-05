@@ -62,7 +62,7 @@ def btc_inventory(value: object) -> bool:
     free, locked = amount(btc[0].get("free")), amount(btc[0].get("locked"))
     if free < 0 or locked < 0:
         raise ValueError("invalid BTC balance")
-    return free + locked != 0
+    return free != 0 or locked != 0
 
 
 def futures_positions(value: object) -> int:
@@ -112,7 +112,9 @@ def observe(spot: BinanceTestnetBroker | None, futures: BinanceFuturesTestnetBro
     return result
 
 
-def save_evidence(directory: Path, observation: dict[str, Any], started: datetime) -> None:
+def save_evidence(
+    directory: Path, observation: dict[str, Any], started: datetime, local: dict[str, Any],
+) -> None:
     """Only write a private evidence artifact; never initialize or modify the gate."""
     with private_directory(directory) as dir_fd:
         # mkstemp uses the existing trusted gate directory; no new directories.
@@ -122,7 +124,7 @@ def save_evidence(directory: Path, observation: dict[str, Any], started: datetim
                 json.dump({
                     "schema_version": 1, "started_at": started.isoformat(),
                     "checked_at": datetime.now(UTC).isoformat(),
-                    "exchange": observation, "local": local_state(ROOT / "state"),
+                    "exchange": observation, "local": local,
                 }, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -161,12 +163,13 @@ def main() -> int:
     started = datetime.now(UTC)
     observation = observe(*configured_brokers())
     try:
-        save_evidence(GATE_DIR, observation, started)
+        local = local_state(ROOT / "state")
+        save_evidence(GATE_DIR, observation, started, local)
     except (OSError, ValueError, NotImplementedError, RecursionError):
         print(json.dumps({"result": "EVIDENCE_UNAVAILABLE", "restart_authorized": False}))
         return 1
     print(json.dumps({
-        "exchange": observation, "local": local_state(ROOT / "state"),
+        "exchange": observation, "local": local,
         "restart_authorized": False,
     }, sort_keys=True))
     return 0 if all(value is not None for value in observation.values()) else 1
