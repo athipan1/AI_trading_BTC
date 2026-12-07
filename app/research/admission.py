@@ -68,7 +68,9 @@ class ResearchAdmission(MaintenanceGate):
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 mode = policy(self)
-                if mode != "LEGACY" and (mode != "PROOT_ONLY" or not owner_report(self, ROOT)["owner_observed"]):
+                if mode != "LEGACY" and (
+                    mode != "PROOT_ONLY" or not owner_report(self, ROOT)["owner_observed"]
+                ):
                     raise ValueError("research ownership unverified")
                 self._write_mode("NORMAL")
             finally:
@@ -207,7 +209,7 @@ def main() -> int:
         if args.command == "run":
             return run_daily(gate, ROOT)
         if args.command == "check-lease":
-            return 0 if check_inherited_lease(gate) else 1
+            return 0 if runner_allowed(gate) and check_inherited_lease(gate) else 1
         if args.command == "pause":
             gate.pause()
         elif args.command == "resume":
