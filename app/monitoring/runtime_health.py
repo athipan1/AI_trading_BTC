@@ -112,7 +112,8 @@ def collect(repo: Path, hermes_root: Path) -> dict[str, str]:
     owner_policy = policy(gate)
     if owner_policy != "LEGACY":
         result["phase562-scheduler"] = (
-            HEALTHY if owner_policy == "PROOT_ONLY" and owner_report(gate, repo)["owner_observed"] else "UNKNOWN"
+            HEALTHY if owner_policy == "PROOT_ONLY" and owner_report(gate, repo)["owner_observed"]
+            else "UNKNOWN"
         )
     for name in ("spot-auto", "futures-short"):
         if result[name] == HEALTHY:
