@@ -10,7 +10,14 @@ from threading import Event
 import pytest
 
 from app.auto_trading.maintenance import ROOT
-from app.research.admission import DEFERRED, LEASE, PIPELINE, ResearchAdmission, check_inherited_lease, run_daily
+from app.research.admission import (
+    DEFERRED,
+    LEASE,
+    PIPELINE,
+    ResearchAdmission,
+    check_inherited_lease,
+    run_daily,
+)
 from app.research.daily_scheduler import DailyResearchScheduler
 
 
@@ -142,7 +149,9 @@ def test_daily_deferred_does_not_mark_day_or_write_state(tmp_path: Path) -> None
     assert scheduler.load_state(state)["last_run_local_date"] == "2026-12-07"
 
 
-def test_cooperative_stop_waits_for_iteration_to_return(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cooperative_stop_waits_for_iteration_to_return(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     scheduler = DailyResearchScheduler()
     stop = Event()
     calls = []
