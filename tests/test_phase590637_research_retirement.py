@@ -10,7 +10,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.research import admission, cross_environment as cross, ownership as owner, retirement as retire
+from app.research import admission
+from app.research import cross_environment as cross
+from app.research import ownership as owner
+from app.research import retirement as retire
 from app.research.admission import ResearchAdmission
 from app.research.daily_scheduler import DailyResearchScheduler
 
@@ -292,3 +295,17 @@ def test_snapshot_never_rewrites_existing_scheduler_temp_file(boundary: dict[str
     with pytest.raises(retire.Blocked, match="TEMP_STATE"):
         retire.snapshot(root, research)
     assert temporary.read_text() == "preserve"
+
+
+def test_native_policy_suppressed_while_prepared(
+    boundary: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gate, root, research, lock = arguments(boundary)
+    monkeypatch.setattr(owner, "ROOT", root)
+    monkeypatch.setattr("sys.argv", ["ownership", "native-policy"])
+    assert owner.main() == 0
+    retire.prepare(gate, root, research, lock)
+    assert owner.main() == 1
+    offline(boundary)
+    retire.activate(gate, root, research, lock)
+    assert owner.main() == 1
