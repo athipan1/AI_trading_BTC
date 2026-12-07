@@ -231,12 +231,13 @@ def idle_candidates(
 ) -> list[dict[str, Any]]:
     observed = scan(root)
     rows = observed["schedulers"]
-    expected = {row["pid"]: row["start"] for row in refs}
+    expected = {row["pid"]: row for row in refs}
     if (
         not observed["scan_available"] or observed["unreadable_or_changed_processes"] != 0
         or observed["visible_job_pids"] or any(row.get("visible_children") != [] for row in rows)
         or any(
-            not owner.valid_reference(row) or expected.get(row["pid"]) != row["start"]
+            not owner.valid_reference(row) or expected.get(row["pid"], {}).get("start") != row["start"]
+            or expected.get(row["pid"], {}).get("environment", row.get("environment")) != row.get("environment")
             or row.get("invocation_observed") is not True
             or row.get("environment") not in ("NATIVE_TERMUX", "PROOT_OBSERVED")
             or row.get("checkout") != "SAME_PATH"
@@ -297,6 +298,10 @@ def prepare(gate: ResearchAdmission, root: Path, research: Path, lock: Path) -> 
             ],
             "scope": scope, "snapshot": baseline,
         }
+        if len(json.dumps({**data, "phase": "PREPARED"}).encode()) > 4096:
+            raise Blocked("RETIREMENT_RECORD_TOO_LARGE")
+        if not schedule_idle(state, datetime.now(UTC)):
+            raise Blocked("SCHEDULER_DUE_OR_NEAR_SCHEDULE")
         owner.write_record(gate, owner.RETIREMENT_REQUIRED, {"schema_version": 1})
         write_phase(gate, data, "PREPARED")
         return {"status": "PREPARED", "captured_schedulers": len(rows), "evidence_files": len(baseline)}
@@ -315,7 +320,9 @@ def retire_native(gate: ResearchAdmission, root: Path, research: Path, lock: Pat
     """Only a native Python scheduler, never a PRoot tracer or guest PID."""
     if not native_python(os.fsencode(Path("/proc/self/exe").readlink())):
         raise Blocked("NATIVE_TERMUX_REQUIRED")
-    if not callable(getattr(os, "pidfd_open", None)) or not callable(getattr(signal, "pidfd_send_signal", None)):
+    if not (
+        callable(getattr(os, "pidfd_open", None)) and callable(getattr(signal, "pidfd_send_signal", None))
+    ):
         raise Blocked("PIDFD_UNAVAILABLE")
     with idle_boundary(gate, lock_scheduler=True):
         row = record(gate)
@@ -344,6 +351,13 @@ def retire_native(gate: ResearchAdmission, root: Path, research: Path, lock: Pat
             state = verify_baseline(row, root, research, lock)
             if not schedule_idle(state, datetime.now(UTC)):
                 raise Blocked("SCHEDULER_DUE_OR_NEAR_SCHEDULE")
+            if target not in idle_candidates(root, row["references"], allow_absent=True):
+                raise Blocked("NATIVE_TARGET_CHANGED")
+            # Sleep is only additional evidence, not a cooperative safe-point acknowledgment.
+            raw = bounded_read(Path("/proc") / str(target["pid"]) / "stat", 4096)
+            fields = raw[raw.rfind(b")") + 1:].split()
+            if len(fields) < 20 or fields[0] != b"S" or fields[19] != target["start"].encode("ascii"):
+                raise Blocked("NATIVE_TARGET_NOT_SLEEPING")
             signal.pidfd_send_signal(fd, signal.SIGTERM)
             poller = select.poll()
             poller.register(fd, select.POLLIN)
@@ -356,6 +370,25 @@ def retire_native(gate: ResearchAdmission, root: Path, research: Path, lock: Pat
         return {
             "status": "NATIVE_EXIT_OBSERVED", "pid": target["pid"],
             "guest_retirement_required": bool(remaining),
+        }
+
+
+def review(gate: ResearchAdmission, root: Path, research: Path, lock: Path) -> dict[str, Any]:
+    """Read-only state comparison under idle locks; never issues a stop permit."""
+    with idle_boundary(gate, lock_scheduler=True):
+        row = record(gate)
+        if row["phase"] != "PREPARED" or owner.policy(gate) != "LEGACY":
+            raise Blocked("RETIREMENT_NOT_PREPARED")
+        state = verify_baseline(row, root, research, lock)
+        rows = idle_candidates(root, row["references"], allow_absent=True)
+        if not schedule_idle(state, datetime.now(UTC)):
+            raise Blocked("SCHEDULER_DUE_OR_NEAR_SCHEDULE")
+        return {
+            "status": "BASELINE_MATCHED", "schedule_not_due": True,
+            "visible_legacy": [
+                {key: candidate[key] for key in ("pid", "start", "environment")} for candidate in rows
+            ],
+            "captured_absence_observed": not rows,
         }
 
 
@@ -384,7 +417,10 @@ def runner_scope_matches(
         row = record(gate)
         if row["phase"] not in ("ACTIVATED", "ACCEPTED") or not owner.selected_interpreter():
             return False
-        if os.environ.get("PYTHON_BIN") != owner.INTERPRETER or Path(os.environ["REPO_DIR"]).resolve() != root:
+        if (
+            os.environ.get("PYTHON_BIN") != owner.INTERPRETER
+            or Path(os.environ["REPO_DIR"]).resolve(strict=True) != root
+        ):
             return False
         lock = Path(os.environ["LOCK_DIR"])
         if bootstrap_lock is not None and bootstrap_lock != lock:
@@ -438,7 +474,7 @@ def status(gate: ResearchAdmission, root: Path) -> dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("scope", "guest-scope", "status", *CONFIRMATIONS))
+    parser.add_argument("command", choices=("scope", "guest-scope", "status", "review", *CONFIRMATIONS))
     parser.add_argument("--research-dir", type=Path)
     parser.add_argument("--research-lock", type=Path)
     parser.add_argument("--pipeline-python", default="")
@@ -462,15 +498,19 @@ def main() -> int:
                     "pipeline_interpreter_matches": args.pipeline_python == owner.INTERPRETER,
                     "legacy_lock_absent": legacy_lock_absent(lock),
                 }
+            elif args.command == "review":
+                result = review(gate, ROOT, research, lock)
             else:
                 if args.confirm != CONFIRMATIONS[args.command]:
                     raise Blocked("EXPLICIT_CONFIRMATION_REQUIRED")
-                actions = {"prepare": prepare, "retire-native": retire_native, "activate": activate, "accept": accept}
+                actions = {
+                    "prepare": prepare, "retire-native": retire_native, "activate": activate, "accept": accept,
+                }
                 result = actions[args.command](gate, ROOT, research, lock)
         result.update(stop_authorized=False, restart_authorized=False)
         print(json.dumps(result, sort_keys=True))
         return 0
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError, RecursionError, NotImplementedError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
         print(json.dumps({
             "status": "BLOCKED", "reason": str(exc) if isinstance(exc, Blocked) else "BOUNDARY_UNVERIFIED",
             "retirement_phase": owner.retirement_phase(gate), "stop_authorized": False,
