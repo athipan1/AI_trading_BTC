@@ -7,7 +7,9 @@ processes or external exchange clients. Never remove lock files while live.
 from __future__ import annotations
 
 import fcntl
+import json
 import os
+import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import wraps
@@ -15,9 +17,12 @@ from pathlib import Path
 from typing import ParamSpec, TypeVar
 
 from app.auto_trading.maintenance import GATE_DIR, ROOT, MaintenanceGate
+from app.integrations.hermes3d.runtime_operations import private_directory, private_read
+from app.notifications.cutover import bounded_read, process_start
 
 WRITER_DIR = ROOT / "state" / "trading-writers"
 NAMES = frozenset({"spot", "futures", "spot-auto", "futures-short", "spot-monitor"})
+RUNNERS = frozenset({"spot-auto", "futures-short", "spot-monitor"})
 P = ParamSpec("P")
 T = TypeVar("T")
 
@@ -68,14 +73,90 @@ def lease_status(name: str, directory: Path) -> str:
         return "UNVERIFIED"
 
 
+def tracked_pid_conflict(root: Path, name: str) -> bool:
+    """Refuse a second tracked native runner, including one predating leases."""
+    try:
+        raw = bounded_read(root / "runtime/pids" / (name + ".pid"), 32).strip()
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    if not raw.isdigit() or not 1 < int(raw) <= 2**31 - 1:
+        return True
+    pid = int(raw)
+    if pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, ValueError, OverflowError):
+        return True
+    return True
+
+
+def publish_owner(directory: Path, name: str) -> None:
+    """Best-effort PID/start/inode evidence; never substitutes for the held lock."""
+    if name not in RUNNERS:
+        return
+    try:
+        start = process_start(bounded_read(Path("/proc/self/stat"), 4096)).decode("ascii")
+        with private_directory(directory) as dir_fd:
+            with private_read(dir_fd, name + ".lock") as fd:
+                info = os.fstat(fd)
+            payload = {
+                "schema_version": 1, "pid": os.getpid(), "start": start,
+                "lock_identity": [info.st_dev, info.st_ino],
+            }
+            fd, path = tempfile.mkstemp(prefix=".writer-owner-", dir=directory)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    json.dump(payload, stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(Path(path).name, name + "-owner.json", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            finally:
+                Path(path).unlink(missing_ok=True)
+    except (OSError, ValueError, NotImplementedError, RecursionError):
+        return
+
+
+def owner_observed(directory: Path, name: str, pid: int, start: str) -> bool:
+    """Check matching owner evidence and current lock occupancy, not global exclusivity."""
+    if name not in RUNNERS or lease_status(name, directory) != "HELD":
+        return False
+    try:
+        with private_directory(directory) as dir_fd:
+            with private_read(dir_fd, name + "-owner.json") as fd:
+                with os.fdopen(os.dup(fd), "rb") as stream:
+                    raw = stream.read(4097)
+            with private_read(dir_fd, name + ".lock") as fd:
+                info = os.fstat(fd)
+        if len(raw) > 4096:
+            return False
+        data = json.loads(raw)
+        return (
+            isinstance(data, dict) and type(data.get("schema_version")) is int
+            and data["schema_version"] == 1 and type(data.get("pid")) is int
+            and data["pid"] == pid and data.get("start") == start
+            and data.get("lock_identity") == [info.st_dev, info.st_ino]
+            and lease_status(name, directory) == "HELD"
+        )
+    except (OSError, ValueError, TypeError, NotImplementedError, RecursionError):
+        return False
+
+
 def singleton(name: str) -> Callable[[Callable[P, T]], Callable[P, T]]:
     """Hold a runner lease for its complete process invocation."""
     def decorate(function: Callable[P, T]) -> Callable[P, T]:
         @wraps(function)
         def wrapped(*args: P.args, **kwargs: P.kwargs) -> T:
+            if tracked_pid_conflict(ROOT, name):
+                raise SystemExit("Another tracked writer is running or its identity is unverified")
             with writer_lease(name) as acquired:
                 if not acquired:
                     raise SystemExit("Writer singleton busy or unavailable")
+                publish_owner(WRITER_DIR, name)
                 return function(*args, **kwargs)
         return wrapped
     return decorate
