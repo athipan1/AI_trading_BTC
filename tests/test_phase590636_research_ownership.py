@@ -131,7 +131,7 @@ def test_inherited_descriptor_not_just_same_inode(
 
 
 def test_real_bash_python_inherits_owner_and_runner_lease(
-    gate: ResearchAdmission, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    gate: ResearchAdmission, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     select_fixture(gate)
     monkeypatch.setattr(owner, "selected_interpreter", lambda: True)
@@ -152,7 +152,6 @@ def test_real_bash_python_inherits_owner_and_runner_lease(
             ["bash", "-c", 'exec "$@"', "bash", sys.executable, "-c", child, str(gate.directory)],
             cwd=ROOT, env=env, pass_fds=(fd,), check=True, timeout=15,
         )
-    assert not (tmp_path / "ran").exists()
 
 
 def test_live_owner_observation_requires_fresh_pid_and_lease(
@@ -211,3 +210,29 @@ def test_native_launcher_has_external_owner_interlock() -> None:
     assert start.index("native-policy") < start.index("start_native phase562-scheduler")
     assert "native start suppressed" in start
     assert "EXTERNAL_OR_UNVERIFIED_OWNER" in source
+
+
+def test_owned_daily_pipeline_inherits_both_descriptors(
+    gate: ResearchAdmission, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.research.admission import PIPELINE
+
+    select_fixture(gate)
+    monkeypatch.setattr(owner, "selected_interpreter", lambda: True)
+    with gate._lock():
+        gate._write_mode("NORMAL")
+    path = tmp_path / PIPELINE
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        'exec "$TEST_PYTHON" -c \'import os; '
+        'os.fstat(int(os.environ["BTC_RESEARCH_OWNER_FD"])); '
+        'os.fstat(int(os.environ["BTC_RESEARCH_LEASE_FD"])); '
+        'open("ran", "w").close()\'\n',
+    )
+    monkeypatch.setenv("TEST_PYTHON", sys.executable)
+    assert run_daily(gate, tmp_path) == DEFERRED
+    with gate.scheduler_descriptor(bootstrap=True) as fd:
+        assert fd is not None
+        monkeypatch.setenv(owner.OWNER_FD, str(fd))
+        assert run_daily(gate, tmp_path) == 0
+    assert (tmp_path / "ran").exists()
