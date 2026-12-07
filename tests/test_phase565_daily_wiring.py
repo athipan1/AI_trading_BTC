@@ -2,7 +2,7 @@ from pathlib import Path
 
 
 def test_phase565_runs_between_forward_oos_and_promotion_gate() -> None:
-    script = Path("scripts/run_phase562_daily.sh").read_text(encoding="utf-8")
+    script = Path("scripts/run_phase562_daily_pipeline.sh").read_text(encoding="utf-8")
 
     phase562 = script.index("scripts/run_phase562_forward_oos_automation.py")
     phase565 = script.index("scripts/run_phase565_evidence_integrity.py")
