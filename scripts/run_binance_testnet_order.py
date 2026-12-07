@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 
+from app.auto_trading.writer_lease import WriterBusy, required_entry, required_writer
 from app.execution.binance_testnet import BinanceTestnetBroker
 from app.monitoring.position_store import PositionStore
 from app.notifications.discord_webhook import select_notifier
@@ -110,6 +111,18 @@ def _enrich_buy_result(
 
 def main() -> None:
     args = parse_args()
+    try:
+        if args.mode == "place_order":
+            with required_writer("spot"):
+                with required_entry():
+                    _run(args)
+                    return
+        _run(args)
+    except WriterBusy as exc:
+        raise SystemExit(str(exc)) from exc
+
+
+def _run(args: argparse.Namespace) -> None:
     api_key = os.environ.get("BINANCE_TESTNET_API_KEY", "")
     api_secret = os.environ.get("BINANCE_TESTNET_API_SECRET", "")
     max_notional = float(os.environ.get("BINANCE_TESTNET_MAX_NOTIONAL_USDT", "25"))
