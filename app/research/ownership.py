@@ -12,11 +12,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from app.auto_trading.maintenance import ROOT, MaintenanceGate
+from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT, MaintenanceGate
 from app.notifications.cutover import bounded_read, process_start
 
 POLICY = "owner-policy.json"
 REQUIRED = "owner-required.json"
+CAPTURE = "owner-legacy-capture.json"
+CAPTURE_MAX_AGE = 86400
 HEARTBEAT = "owner-heartbeat.json"
 OWNER_FD = "BTC_RESEARCH_OWNER_FD"
 INTERPRETER = "/root/ai-trading-research-venv/bin/python"
@@ -203,12 +205,94 @@ def owner_report(gate: MaintenanceGate, root: Path) -> dict[str, Any]:
     return result
 
 
+def boot_identity() -> str:
+    value = bounded_read(Path("/proc/sys/kernel/random/boot_id"), 64).decode("ascii").strip()
+    if len(value) != 36 or any(c not in "0123456789abcdef-" for c in value):
+        raise ValueError("boot identity unverified")
+    return value
+
+
+def no_pending_handoff(gate: MaintenanceGate) -> bool:
+    try:
+        (gate.directory.parent / "maintenance" / HANDOFF_PENDING).lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def valid_reference(row: object) -> bool:
+    if not isinstance(row, dict):
+        return False
+    pid, start = row.get("pid"), row.get("start")
+    return (
+        type(pid) is int and 1 < pid <= 2**31 - 1
+        and isinstance(start, str) and start.isascii() and start.isdigit() and len(start) <= 32
+    )
+
+
+def capture_legacy(gate: MaintenanceGate, root: Path) -> dict[str, Any]:
+    """Record visible legacy candidates; never grants permission to terminate."""
+    from app.research.cross_environment import scan
+
+    with gate._lock():
+        if gate._read_mode() != "DRAIN" or policy(gate) != "LEGACY" or not no_pending_handoff(gate):
+            raise ValueError("existing DRAIN and unconfigured ownership required")
+        observed = scan(root)
+        candidates = observed["schedulers"]
+        if not observed["scan_available"] or not 1 <= len(candidates) <= 32:
+            raise ValueError("legacy candidates unavailable")
+        if any(
+            not valid_reference(row) or row.get("invocation_observed") is not True
+            or row.get("environment") not in ("NATIVE_TERMUX", "PROOT_OBSERVED")
+            or row.get("checkout") != "SAME_PATH"
+            or row.get("runner") != "SAME_INODE" or row.get("state") != "SAME_INODE"
+            for row in candidates
+        ):
+            raise ValueError("legacy candidate scope unverified")
+        refs = [{"pid": row["pid"], "start": row["start"]} for row in candidates]
+        if len({row["pid"] for row in refs}) != len(refs):
+            raise ValueError("duplicate references")
+        write_record(gate, CAPTURE, {
+            "schema_version": 1, "boot_id": boot_identity(), "at": datetime.now(UTC).isoformat(),
+            "references": refs,
+        })
+        return {"status": "CAPTURED", "references": refs, "stop_authorized": False, "restart_authorized": False}
+
+
+def captured_refs(gate: MaintenanceGate) -> list[dict[str, Any]]:
+    row = read_record(gate, CAPTURE)
+    refs = row.get("references")
+    if (
+        type(row.get("schema_version")) is not int or row["schema_version"] != 1
+        or row.get("boot_id") != boot_identity()
+        or not isinstance(refs, list) or not 1 <= len(refs) <= 32
+        or not all(valid_reference(ref) for ref in refs)
+        or len({ref["pid"] for ref in refs}) != len(refs)
+        or not isinstance(row.get("at"), str) or len(row["at"]) > 64
+    ):
+        raise ValueError("legacy capture invalid")
+    stamp = datetime.fromisoformat(row["at"])
+    if stamp.tzinfo is None or not 0 <= (datetime.now(UTC) - stamp).total_seconds() <= CAPTURE_MAX_AGE:
+        raise ValueError("legacy capture stale")
+    return refs
+
+
+def pid_absent(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, ValueError, OverflowError):
+        return False
+    return False
+
+
 def select_proot(gate: MaintenanceGate, root: Path, legacy_lock: Path | None) -> None:
     """Commit policy only in an explicitly attested independent offline boundary."""
     from app.research.cross_environment import legacy_lock_absent, scan, tracked_conflict
 
     with gate._lock():
-        if policy(gate) != "LEGACY" or gate._read_mode() != "DRAIN":
+        if policy(gate) != "LEGACY" or gate._read_mode() != "DRAIN" or not no_pending_handoff(gate):
             raise ValueError("existing DRAIN and unconfigured ownership required")
         job = gate._open_private("job.lock", os.O_RDWR)
         try:
@@ -216,9 +300,11 @@ def select_proot(gate: MaintenanceGate, root: Path, legacy_lock: Path | None) ->
             scheduler = gate._open_private("scheduler.lock", os.O_RDWR | os.O_CREAT)
             try:
                 fcntl.flock(scheduler, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                refs = captured_refs(gate)
                 observed = scan(root)
                 if (
-                    not observed["scan_available"] or observed["schedulers"] or observed["visible_job_pids"]
+                    not all(pid_absent(row["pid"]) for row in refs)
+                    or not observed["scan_available"] or observed["schedulers"] or observed["visible_job_pids"]
                     or tracked_conflict(root, os.getpid()) or not legacy_lock_absent(legacy_lock)
                 ):
                     raise ValueError("offline research boundary unverified")
@@ -232,7 +318,7 @@ def select_proot(gate: MaintenanceGate, root: Path, legacy_lock: Path | None) ->
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("status", "native-policy", "select-proot"))
+    parser.add_argument("command", choices=("status", "native-policy", "capture-legacy", "select-proot"))
     parser.add_argument("--confirm", default="")
     parser.add_argument("--research-lock", type=Path)
     args = parser.parse_args()
@@ -240,11 +326,23 @@ def main() -> int:
     if args.command == "native-policy":
         return {"LEGACY": 0, "PROOT_ONLY": 10, "UNVERIFIED": 1}[policy(gate)]
     try:
+        if args.command == "capture-legacy":
+            print(json.dumps(capture_legacy(gate, ROOT), sort_keys=True))
+            return 0
         if args.command == "select-proot":
             if args.confirm != SELECT_CONFIRM:
                 raise ValueError("offline confirmation required")
             select_proot(gate, ROOT, args.research_lock)
         result = owner_report(gate, ROOT)
+        try:
+            refs = captured_refs(gate)
+            result["legacy_capture"] = "FRESH"
+            result["captured_pid_absence"] = [
+                {"pid": row["pid"], "absent_observed": pid_absent(row["pid"])} for row in refs
+            ]
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+            result["legacy_capture"] = "UNVERIFIED"
+        result["stop_authorized"] = False
         print(json.dumps(result, sort_keys=True))
         return 0
     except (OSError, ValueError, RecursionError, NotImplementedError):
