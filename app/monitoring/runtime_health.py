@@ -9,7 +9,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.auto_trading.maintenance import MaintenanceGate
 from app.integrations.hermes_agent import client_runtime, runtime
+from app.research.ownership import owner_report, policy
 
 PROCESSES = {
     "spot-auto": "scripts/run_binance_testnet_auto.py",
@@ -106,6 +108,13 @@ def http_health(port: int, path: str, *, json_health: bool = False) -> str:
 def collect(repo: Path, hermes_root: Path) -> dict[str, str]:
     pid_dir = repo / "runtime/pids"
     result = {name: process_health(pid_dir, name, command) for name, command in PROCESSES.items()}
+    gate = MaintenanceGate(repo / "state/research-maintenance")
+    owner_policy = policy(gate)
+    if owner_policy != "LEGACY":
+        result["phase562-scheduler"] = (
+            HEALTHY if owner_policy == "PROOT_ONLY" and owner_report(gate, repo)["owner_observed"]
+            else "UNKNOWN"
+        )
     for name in ("spot-auto", "futures-short"):
         if result[name] == HEALTHY:
             strategies = ("baseline", "triple_ema") if name == "spot-auto" else ("triple_ema_short",)
