@@ -57,7 +57,9 @@ def publish_adoption(name: str, gate: MaintenanceGate) -> None:
         return
 
 
-def native_identity(root: Path, proc: Path, name: str, script: str) -> tuple[int, str]:
+def native_identity(
+    root: Path, proc: Path, name: str, script: str, *, expected_tail: tuple[bytes, ...] = (),
+) -> tuple[int, str]:
     raw = bounded_read(root / "runtime/pids" / (name + ".pid"), 32).strip()
     if not raw.isdigit() or not 1 < int(raw) <= 2**31 - 1:
         raise ValueError("invalid pid")
@@ -68,6 +70,8 @@ def native_identity(root: Path, proc: Path, name: str, script: str) -> tuple[int
     executable = os.fsencode((directory / "exe").readlink())
     if not matches_process(args, root, script, executable=executable):
         raise ValueError("unexpected process")
+    if expected_tail and tuple(args[-len(expected_tail):]) != expected_tail:
+        raise ValueError("unexpected process arguments")
     if (directory / "cwd").resolve(strict=True) != root:
         raise ValueError("unexpected checkout")
     if before != process_start(bounded_read(directory / "stat", 4096)):

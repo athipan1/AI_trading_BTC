@@ -6,6 +6,7 @@ import logging
 import os
 import time
 
+from app.auto_trading.writer_lease import singleton, writer_lease
 from app.execution.binance_testnet import BinanceTestnetBroker
 from app.monitoring.position_store import PositionStore
 from app.notifications.discord_webhook import NotificationDeliveryError, TextNotifier, select_notifier
@@ -127,12 +128,23 @@ def main() -> None:
     args = parse_args()
     if args.interval_seconds < 5:
         raise SystemExit("--interval-seconds must be at least 5")
+    _run(args)
+
+
+@singleton("spot-monitor")
+def _run(args: argparse.Namespace) -> None:
     broker, notifier, store = build_services(args)
 
     try:
         while True:
-            events = check_once(broker, notifier, store)
-            print(json.dumps({"events": events, "tracked_positions": store.count_active()}))
+            with writer_lease("spot") as acquired:
+                if acquired:
+                    events = check_once(broker, notifier, store)
+                    print(json.dumps({"events": events, "tracked_positions": store.count_active()}))
+                else:
+                    print(json.dumps({"event": "WRITER_BUSY_OR_UNAVAILABLE"}))
+                    if not args.watch:
+                        raise SystemExit(2)
             if not args.watch:
                 break
             time.sleep(args.interval_seconds)

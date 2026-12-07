@@ -9,6 +9,7 @@ from app.auto_trading.futures_short_engine import FuturesShortAutoTrader
 from app.auto_trading.maintenance import GATE_DIR, MaintenanceGate
 from app.auto_trading.runtime_adoption import publish_adoption
 from app.auto_trading.state_store import AutoTradeStateStore, AutoTradingHalted
+from app.auto_trading.writer_lease import singleton, writer_lease
 from app.execution.binance_futures_testnet import BinanceFuturesTestnetBroker
 from app.integrations.hermes3d.journal import Hermes3DEventJournal
 from app.monitoring.binance_fill_reconciler import BinanceFuturesFillSource, PositionFillReconciler
@@ -118,6 +119,11 @@ def main() -> None:
     if interval_seconds < 10:
         raise SystemExit("automatic trading interval must be at least 10 seconds")
 
+    _run(args, interval_seconds)
+
+
+@singleton("futures-short")
+def _run(args: argparse.Namespace, interval_seconds: int) -> None:
     trader = build_trader(args)
     event_journal = Hermes3DEventJournal(args.event_journal)
     trade_path = TradePathObserver(trader.position_store)
@@ -162,72 +168,78 @@ def main() -> None:
         and args.position_store == "state/binance-futures-testnet-short-positions.json"
     )
     while True:
-        if default_scope and trader.maintenance_gate is not None:
-            publish_adoption("futures-short", trader.maintenance_gate)
-        try:
-            result = trader.run_once()
-            trade_path.capture_result(result)
-            event_journal.publish_result(result)
-            print(json.dumps(result, sort_keys=True))
-        except AutoTradingHalted as exc:
-            event_journal.publish_circuit_breaker(
-                strategy_id=trader.strategy_id,
-                reason=str(exc),
-            )
-            print(
-                json.dumps(
-                    {
-                        "event": "FUTURES_SHORT_HALTED",
-                        "strategy_id": trader.strategy_id,
-                        "reason": str(exc),
-                        "state": trader.state_store.load(),
-                    },
-                    sort_keys=True,
-                )
-            )
-            raise SystemExit(2) from exc
-        except Exception as exc:
-            print(
-                json.dumps(
-                    {
-                        "event": "FUTURES_SHORT_CHECK_ERROR",
-                        "strategy_id": trader.strategy_id,
-                        "error": f"{exc.__class__.__name__}: {exc}",
-                    },
-                    sort_keys=True,
-                )
-            )
-            if not args.watch:
-                raise
+        with writer_lease("futures") as acquired:
+            if acquired:
+                if default_scope and trader.maintenance_gate is not None:
+                    publish_adoption("futures-short", trader.maintenance_gate)
+                try:
+                    result = trader.run_once()
+                    trade_path.capture_result(result)
+                    event_journal.publish_result(result)
+                    print(json.dumps(result, sort_keys=True))
+                except AutoTradingHalted as exc:
+                    event_journal.publish_circuit_breaker(
+                        strategy_id=trader.strategy_id,
+                        reason=str(exc),
+                    )
+                    print(
+                        json.dumps(
+                            {
+                                "event": "FUTURES_SHORT_HALTED",
+                                "strategy_id": trader.strategy_id,
+                                "reason": str(exc),
+                                "state": trader.state_store.load(),
+                            },
+                            sort_keys=True,
+                        )
+                    )
+                    raise SystemExit(2) from exc
+                except Exception as exc:
+                    print(
+                        json.dumps(
+                            {
+                                "event": "FUTURES_SHORT_CHECK_ERROR",
+                                "strategy_id": trader.strategy_id,
+                                "error": f"{exc.__class__.__name__}: {exc}",
+                            },
+                            sort_keys=True,
+                        )
+                    )
+                    if not args.watch:
+                        raise
 
-        try:
-            live_price = trader.broker.current_price(trader.symbol)
-            observed = trade_path.observe_open_positions(trader.symbol, float(live_price))
-            print(
-                json.dumps(
-                    {
-                        "event": "TRADE_PATH_OBSERVATION",
-                        "source": "futures_live_price",
-                        "price": live_price,
-                        "positions_observed": observed,
-                    },
-                    sort_keys=True,
-                )
-            )
-        except Exception as exc:
-            print(
-                json.dumps(
-                    {
-                        "event": "TRADE_PATH_OBSERVATION_WARNING",
-                        "error": f"{exc.__class__.__name__}: {exc}",
-                    },
-                    sort_keys=True,
-                )
-            )
+                try:
+                    live_price = trader.broker.current_price(trader.symbol)
+                    observed = trade_path.observe_open_positions(trader.symbol, float(live_price))
+                    print(
+                        json.dumps(
+                            {
+                                "event": "TRADE_PATH_OBSERVATION",
+                                "source": "futures_live_price",
+                                "price": live_price,
+                                "positions_observed": observed,
+                            },
+                            sort_keys=True,
+                        )
+                    )
+                except Exception as exc:
+                    print(
+                        json.dumps(
+                            {
+                                "event": "TRADE_PATH_OBSERVATION_WARNING",
+                                "error": f"{exc.__class__.__name__}: {exc}",
+                            },
+                            sort_keys=True,
+                        )
+                    )
 
-        reconciliation = reconciler.reconcile_all()
-        print(json.dumps({"event": "FILL_RECONCILIATION", **reconciliation}, sort_keys=True))
+                reconciliation = reconciler.reconcile_all()
+                print(json.dumps({"event": "FILL_RECONCILIATION", **reconciliation}, sort_keys=True))
 
+            else:
+                print(json.dumps({"event": "WRITER_BUSY_OR_UNAVAILABLE"}))
+                if not args.watch:
+                    raise SystemExit(2)
         if not args.watch:
             break
         time.sleep(interval_seconds)

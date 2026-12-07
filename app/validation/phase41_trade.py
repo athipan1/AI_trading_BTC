@@ -6,6 +6,7 @@ from typing import Any, Protocol
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from app.auto_trading.writer_lease import WriterBusy, required_entry, required_writer
 from app.models import Candle
 from app.monitoring.position_store import PositionStore
 from app.monitoring.trade_path_observer import TradePathObserver
@@ -237,9 +238,18 @@ def build_phase41_validation_router(
         except (KeyError, ValueError) as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    def execute(action: Callable[[Phase41ValidationTradeService], dict[str, Any]]) -> dict[str, Any]:
+    def execute(
+        action: Callable[[Phase41ValidationTradeService], dict[str, Any]], *, entry: bool = False,
+    ) -> dict[str, Any]:
         try:
-            return action(service())
+            current = service()
+            with required_writer("spot"):
+                if entry:
+                    with required_entry():
+                        return action(current)
+                return action(current)
+        except WriterBusy as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
@@ -249,7 +259,7 @@ def build_phase41_validation_router(
 
     @router.post("/validation/phase41/entry")
     def validation_entry(request: Phase41ValidationRequest) -> dict[str, Any]:
-        return execute(lambda value: value.entry(request.confirm))
+        return execute(lambda value: value.entry(request.confirm), entry=True)
 
     @router.post("/validation/phase41/sample")
     def validation_sample(request: Phase41ValidationRequest) -> dict[str, Any]:

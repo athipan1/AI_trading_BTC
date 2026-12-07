@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 
+from app.auto_trading.writer_lease import WriterBusy, required_writer
 from app.execution.binance_spot_protection import BinanceSpotProtectiveExitService
 from app.execution.binance_spot_reconciliation import BinanceSpotProtectionReconciler
 from app.execution.binance_testnet import BinanceTestnetBroker
@@ -20,6 +21,14 @@ def main() -> int:
         help="Allow local PositionStore closure when a filled exchange protective exit is proven.",
     )
     args = parser.parse_args()
+    try:
+        with required_writer("spot"):
+            return _run(args)
+    except WriterBusy as exc:
+        raise SystemExit(str(exc)) from exc
+
+
+def _run(args: argparse.Namespace) -> int:
 
     store = PositionStore(args.position_store)
     broker = BinanceTestnetBroker(

@@ -10,6 +10,7 @@ from app.auto_trading.engine import TestnetAutoTrader
 from app.auto_trading.maintenance import GATE_DIR, MaintenanceGate
 from app.auto_trading.runtime_adoption import publish_adoption
 from app.auto_trading.state_store import AutoTradeStateStore, AutoTradingHalted
+from app.auto_trading.writer_lease import singleton, writer_lease
 from app.execution.binance_spot_protection import BinanceSpotProtectiveExitService
 from app.execution.binance_spot_protection_guard import BinanceSpotProtectionGuard
 from app.execution.binance_spot_reconciliation import BinanceSpotProtectionReconciler
@@ -163,6 +164,11 @@ def main() -> None:
     if interval_seconds < 10:
         raise SystemExit("automatic trading interval must be at least 10 seconds")
 
+    _run(args, interval_seconds)
+
+
+@singleton("spot-auto")
+def _run(args: argparse.Namespace, interval_seconds: int) -> None:
     traders = build_traders(args)
     event_journal = Hermes3DEventJournal(args.event_journal)
     primary = traders[0]
@@ -209,73 +215,79 @@ def main() -> None:
         and args.position_store == "state/binance-testnet-positions.json"
     )
     while True:
-        if default_scope and primary.maintenance_gate is not None:
-            publish_adoption("spot-auto", primary.maintenance_gate)
-        for trader in traders:
-            try:
-                result = trader.run_once()
-                trade_path.capture_result(result)
-                event_journal.publish_result(result)
-                print(json.dumps(result, sort_keys=True))
-            except AutoTradingHalted as exc:
-                event_journal.publish_circuit_breaker(
-                    strategy_id=trader.strategy_id,
-                    reason=str(exc),
-                )
-                print(
-                    json.dumps(
-                        {
-                            "event": "AUTO_TRADING_HALTED",
-                            "strategy_id": trader.strategy_id,
-                            "reason": str(exc),
-                            "state": trader.state_store.load(),
-                        },
-                        sort_keys=True,
+        with writer_lease("spot") as acquired:
+            if acquired:
+                if default_scope and primary.maintenance_gate is not None:
+                    publish_adoption("spot-auto", primary.maintenance_gate)
+                for trader in traders:
+                    try:
+                        result = trader.run_once()
+                        trade_path.capture_result(result)
+                        event_journal.publish_result(result)
+                        print(json.dumps(result, sort_keys=True))
+                    except AutoTradingHalted as exc:
+                        event_journal.publish_circuit_breaker(
+                            strategy_id=trader.strategy_id,
+                            reason=str(exc),
+                        )
+                        print(
+                            json.dumps(
+                                {
+                                    "event": "AUTO_TRADING_HALTED",
+                                    "strategy_id": trader.strategy_id,
+                                    "reason": str(exc),
+                                    "state": trader.state_store.load(),
+                                },
+                                sort_keys=True,
+                            )
+                        )
+                        raise SystemExit(2) from exc
+                    except Exception as exc:
+                        print(
+                            json.dumps(
+                                {
+                                    "event": "CHECK_ERROR",
+                                    "strategy_id": trader.strategy_id,
+                                    "error": f"{exc.__class__.__name__}: {exc}",
+                                },
+                                sort_keys=True,
+                            )
+                        )
+                        if not args.watch:
+                            raise
+
+                try:
+                    live_price = primary.broker.current_price(primary.symbol)
+                    observed = trade_path.observe_open_positions(primary.symbol, float(live_price))
+                    print(
+                        json.dumps(
+                            {
+                                "event": "TRADE_PATH_OBSERVATION",
+                                "source": "spot_live_price",
+                                "price": live_price,
+                                "positions_observed": observed,
+                            },
+                            sort_keys=True,
+                        )
                     )
-                )
-                raise SystemExit(2) from exc
-            except Exception as exc:
-                print(
-                    json.dumps(
-                        {
-                            "event": "CHECK_ERROR",
-                            "strategy_id": trader.strategy_id,
-                            "error": f"{exc.__class__.__name__}: {exc}",
-                        },
-                        sort_keys=True,
+                except Exception as exc:
+                    print(
+                        json.dumps(
+                            {
+                                "event": "TRADE_PATH_OBSERVATION_WARNING",
+                                "error": f"{exc.__class__.__name__}: {exc}",
+                            },
+                            sort_keys=True,
+                        )
                     )
-                )
+
+                reconciliation = reconciler.reconcile_all()
+                print(json.dumps({"event": "FILL_RECONCILIATION", **reconciliation}, sort_keys=True))
+
+            else:
+                print(json.dumps({"event": "WRITER_BUSY_OR_UNAVAILABLE"}))
                 if not args.watch:
-                    raise
-
-        try:
-            live_price = primary.broker.current_price(primary.symbol)
-            observed = trade_path.observe_open_positions(primary.symbol, float(live_price))
-            print(
-                json.dumps(
-                    {
-                        "event": "TRADE_PATH_OBSERVATION",
-                        "source": "spot_live_price",
-                        "price": live_price,
-                        "positions_observed": observed,
-                    },
-                    sort_keys=True,
-                )
-            )
-        except Exception as exc:
-            print(
-                json.dumps(
-                    {
-                        "event": "TRADE_PATH_OBSERVATION_WARNING",
-                        "error": f"{exc.__class__.__name__}: {exc}",
-                    },
-                    sort_keys=True,
-                )
-            )
-
-        reconciliation = reconciler.reconcile_all()
-        print(json.dumps({"event": "FILL_RECONCILIATION", **reconciliation}, sort_keys=True))
-
+                    raise SystemExit(2)
         if not args.watch:
             break
         time.sleep(interval_seconds)

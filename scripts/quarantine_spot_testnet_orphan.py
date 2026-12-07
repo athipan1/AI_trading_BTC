@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from app.auto_trading.state_store import AutoTradeStateStore
+from app.auto_trading.writer_lease import WriterBusy, required_writer
 from app.execution.binance_testnet import BinanceTestnetBroker
 from app.monitoring.position_store import PositionStore
 from app.monitoring.spot_orphan_recovery import SpotOrphanAuditService
@@ -53,6 +54,16 @@ def assert_managed_writers_stopped(pid_dir: Path) -> None:
 
 def main() -> int:
     args = parse_args()
+    try:
+        if args.apply:
+            with required_writer("spot"):
+                return _run(args)
+        return _run(args)
+    except WriterBusy as exc:
+        raise SystemExit(str(exc)) from exc
+
+
+def _run(args: argparse.Namespace) -> int:
     store_path = Path(args.position_store)
     store = PositionStore(store_path)
     broker = BinanceTestnetBroker(
