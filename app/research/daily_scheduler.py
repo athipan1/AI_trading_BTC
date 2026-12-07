@@ -136,6 +136,7 @@ class DailyResearchScheduler:
     def run_forever(
         self, *, runner: str | Path, state_path: str | Path, stop: Event | None = None,
         can_run: Callable[[], bool] | None = None,
+        executor: Callable[[list[str]], int] | None = None,
     ) -> None:
         LOGGER.info(
             "Daily scheduler started timezone=%s schedule=%02d:%02d poll=%ss",
@@ -146,10 +147,12 @@ class DailyResearchScheduler:
         )
         while stop is None or not stop.is_set():
             try:
-                result = (
-                    self.run_once(runner=runner, state_path=state_path)
-                    if can_run is None or can_run() else "DEFERRED"
-                )
+                if can_run is not None and not can_run():
+                    result = "DEFERRED"
+                elif executor is None:
+                    result = self.run_once(runner=runner, state_path=state_path)
+                else:
+                    result = self.run_once(runner=runner, state_path=state_path, executor=executor)
                 if result != "NOT_DUE":
                     LOGGER.info("Daily scheduler attempt result=%s", result)
             except Exception:
