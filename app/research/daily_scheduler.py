@@ -146,7 +146,10 @@ class DailyResearchScheduler:
         )
         while stop is None or not stop.is_set():
             try:
-                result = self.run_once(runner=runner, state_path=state_path)
+                result = (
+                    self.run_once(runner=runner, state_path=state_path)
+                    if can_run is None or can_run() else "DEFERRED"
+                )
                 if result != "NOT_DUE":
                     LOGGER.info("Daily scheduler attempt result=%s", result)
             except Exception:
