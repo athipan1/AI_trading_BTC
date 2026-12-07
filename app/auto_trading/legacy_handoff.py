@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
 import hmac
+import json
 import os
 from decimal import InvalidOperation
 from pathlib import Path
@@ -10,6 +12,7 @@ from typing import Any
 
 from app.auto_trading.exchange_readiness import amount, rows
 from app.auto_trading.historical_orphan_integrity import read_positions
+from app.auto_trading.maintenance import ROOT
 from app.auto_trading.runtime_adoption import ENGINES, native_identity
 from app.auto_trading.writer_lease import RUNNERS, lease_status, owner_observed
 from app.execution.binance_testnet import BinanceTestnetBroker
@@ -158,3 +161,26 @@ def handoff_observation(root: Path, proc: Path) -> dict[str, Any]:
         "stop_authorized": False,
         "restart_authorized": False,
     }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("inspect", "reference"))
+    parser.add_argument("--pid", type=int)
+    parser.add_argument("--start")
+    args = parser.parse_args()
+    if args.command == "reference":
+        if args.pid is None or args.start is None:
+            parser.error("reference requires --pid and --start from a prior observation")
+        result = {
+            "reference_observation": reference_observation(Path("/proc"), args.pid, args.start),
+            "termination_verified": False, "restart_authorized": False,
+        }
+    else:
+        result = handoff_observation(ROOT, Path("/proc"))
+    print(json.dumps(result, sort_keys=True))
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
