@@ -204,7 +204,9 @@ def test_post_start_failure_remains_pending(
     assert gate.status() == "DRAIN"
 
 
-def test_launch_fixed_argv_preserves_logs_and_writes_pid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_launch_fixed_argv_preserves_logs_and_writes_pid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     logs = tmp_path / "runtime/logs"
     logs.mkdir(parents=True)
     path = logs / "spot-auto.log"
