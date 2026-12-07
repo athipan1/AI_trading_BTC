@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
@@ -198,3 +199,43 @@ def test_bootstrap_drain_preserves_state_and_never_resumes(
     run.assert_called_once()
     assert state.read_bytes() == before
     assert gate.status() == "DRAIN"
+
+
+def test_paused_scheduler_does_not_invoke_runner_or_write_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler = DailyResearchScheduler()
+    stop = Event()
+    state = tmp_path / "state.json"
+    run = Mock()
+    monkeypatch.setattr(scheduler, "run_once", run)
+
+    def denied() -> bool:
+        stop.set()
+        return False
+
+    scheduler.run_forever(runner="runner.sh", state_path=state, stop=stop, can_run=denied)
+    run.assert_not_called()
+    assert not state.exists()
+
+
+def test_bootstrap_missing_gate_does_not_initialize(
+    tmp_path: Path, bootstrap: tuple[ResearchAdmission, Mock], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, run = bootstrap
+    directory = tmp_path / "missing-gate"
+    monkeypatch.setattr(entry, "RESEARCH_GATE_DIR", directory)
+    assert entry.main() == DEFERRED
+    assert not directory.exists()
+    run.assert_not_called()
+
+
+def test_scheduler_lease_observation_does_not_create_lock(tmp_path: Path) -> None:
+    gate = ResearchAdmission(tmp_path / "gate")
+    gate.pause()
+    assert cross.scheduler_lease_status(gate) == "UNVERIFIED"
+    assert not (gate.directory / "scheduler.lock").exists()
+    with gate.scheduler_lease() as acquired:
+        assert acquired
+        assert cross.scheduler_lease_status(gate) == "HELD"
+    assert cross.scheduler_lease_status(gate) == "IDLE_OBSERVED"
