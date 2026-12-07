@@ -42,6 +42,7 @@ type Maintenance = {
 
 type Operations = {
   maintenance?: Maintenance;
+  research_ownership?: { policy: string; heartbeat: string; heartbeat_at: string | null; live_owner_verified: false };
   schema_version: number;
   generated_at: string;
   read_only: boolean;
@@ -257,6 +258,12 @@ export function RuntimeOperationsPanel({ locale }: { locale: Locale }) {
       ) : (
         <>
           <MaintenancePanel value={data?.maintenance} locale={locale} />
+          <section data-research-ownership className="space-y-1 rounded border border-cyan-300/25 p-2">
+            <h3 className="font-semibold">{th ? "เจ้าของ Research" : "Research ownership"}</h3>
+            <div>{th ? "นโยบาย" : "Policy"}: {["PROOT_ONLY", "LEGACY", "UNVERIFIED"].includes(data?.research_ownership?.policy ?? "") ? data?.research_ownership?.policy : "UNVERIFIED"}</div>
+            <div>Heartbeat: {["FRESH", "STALE", "UNVERIFIED"].includes(data?.research_ownership?.heartbeat ?? "") ? data?.research_ownership?.heartbeat : "UNVERIFIED"} · {stamp(data?.research_ownership?.heartbeat_at ?? null, locale)}</div>
+            <div className="text-cyan-100/60">{th ? "หลักฐาน Heartbeat เท่านั้น ไม่ยืนยันว่า Process ยังทำงาน" : "Heartbeat evidence only; not live owner verification."}</div>
+          </section>
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded border border-cyan-300/25 p-2">
               <div>{th ? "บริการปกติ" : "Healthy services"}</div>
