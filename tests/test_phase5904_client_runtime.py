@@ -225,7 +225,7 @@ def test_shell_dispatch_scrubs_inherited_environment(tmp_path: Path) -> None:
 def test_stack_wiring_order_and_aliases() -> None:
     script = (REPO / "scripts/btc-stack.sh").read_text(encoding="utf-8")
     installer = (REPO / "scripts/install_btc_commands.sh").read_text(encoding="utf-8")
-    start = script.split("termux_start() {", 1)[1].split("\n}", 1)[0]
+    start = script.split("termux_start_impl() {", 1)[1].split("\n}", 1)[0]
     stop = script.split("termux_stop() {", 1)[1].split("\n}", 1)[0]
     assert start.index("termux_agent_exporter start") < start.index("termux_restricted_optional start")
     assert stop.index("termux_restricted_optional stop") < stop.index("termux_agent_exporter stop")

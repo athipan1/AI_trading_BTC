@@ -137,7 +137,7 @@ def test_phase463_rebuild_uses_staging_healthcheck_and_rollback() -> None:
 
 def test_phase463_termux_rebuild_does_not_restart_trading_processes() -> None:
     source = LAUNCHER.read_text(encoding="utf-8")
-    rebuild = source.split("termux_office_rebuild() {", 1)[1].split("\n}\n\ntermux_start()", 1)[0]
+    rebuild = source.split("termux_office_rebuild() {", 1)[1].split("\n}", 1)[0]
 
     for trading_process in (
         "spot-auto",

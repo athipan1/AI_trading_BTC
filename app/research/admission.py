@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from app.auto_trading.maintenance import ROOT, MaintenanceGate
+from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT, MaintenanceGate
 
 RESEARCH_GATE_DIR = ROOT / "state" / "research-maintenance"
 DEFERRED = 75
@@ -57,6 +57,12 @@ class ResearchAdmission(MaintenanceGate):
     def resume(self) -> None:
         with self._lock():
             self._read_mode()
+            try:
+                (self.directory.parent / "maintenance" / HANDOFF_PENDING).lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise ValueError("offline handoff pending operator review")
             fd = self._open_private(LEASE, os.O_RDWR)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

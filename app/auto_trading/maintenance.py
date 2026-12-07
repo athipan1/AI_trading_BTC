@@ -17,6 +17,7 @@ from app.auto_trading.state_store import AutoTradeStateStore
 
 ROOT = Path(__file__).resolve().parents[2]
 GATE_DIR = ROOT / "state" / "maintenance"
+HANDOFF_PENDING = "handoff.pending"
 POSITION_FILES = (
     "binance-testnet-positions.json",
     "binance-futures-testnet-short-positions.json",
@@ -108,6 +109,13 @@ class MaintenanceGate:
         """Explicit operator action; never infer permission from position counts."""
         with self._lock():
             self._read_mode()
+            try:
+                pending_fd = self._open_private(HANDOFF_PENDING, os.O_RDONLY)
+            except FileNotFoundError:
+                pass
+            else:
+                os.close(pending_fd)
+                raise ValueError("offline handoff pending operator review")
             self._write_mode("NORMAL")
 
     def status(self) -> str:
