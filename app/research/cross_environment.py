@@ -115,6 +115,23 @@ def legacy_lock_absent(path: Path | None) -> bool:
         return False
 
 
+def scheduler_lease_status(gate: ResearchAdmission) -> str:
+    """Observe the existing singleton, without inferring the holder PID."""
+    try:
+        gate._validate_directory()
+        fd = gate._open_private("scheduler.lock", os.O_RDWR)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return "HELD"
+            return "IDLE_OBSERVED"
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, NotImplementedError):
+        return "UNVERIFIED"
+
+
 def scan(root: Path, proc: Path = Path("/proc")) -> dict[str, Any]:
     """Report known candidates and visible child relationships, never global absence."""
     schedulers: list[dict[str, Any]] = []
@@ -184,6 +201,9 @@ def scan(root: Path, proc: Path = Path("/proc")) -> dict[str, Any]:
         "scan_available": available, "unreadable_or_changed_processes": unreadable,
         "schedulers": sorted(schedulers, key=lambda row: row["pid"]), "visible_job_pids": sorted(jobs),
         "same_state_candidates": same_state, "shared_state_conflict": same_state > 1,
+        "managed_scheduler_lease": scheduler_lease_status(
+            ResearchAdmission(root / "state/research-maintenance"),
+        ),
         "multiple_scheduler_candidates": len(schedulers) > 1,
         "global_absence_verified": False, "stop_authorized": False, "restart_authorized": False,
     }
