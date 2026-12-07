@@ -9,7 +9,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from datetime import time as clock_time
 from pathlib import Path
+from threading import Event
 from zoneinfo import ZoneInfo
+
+from app.research.admission import DEFERRED
 
 LOGGER = logging.getLogger(__name__)
 
@@ -105,6 +108,8 @@ class DailyResearchScheduler:
         else:
             return_code = executor(command)
 
+        if return_code == DEFERRED:
+            return "DEFERRED"
         result = "SUCCESS" if return_code == 0 else "FAILED"
         last_run_local_date = (
             current.date().isoformat()
@@ -128,7 +133,9 @@ class DailyResearchScheduler:
         )
         return result
 
-    def run_forever(self, *, runner: str | Path, state_path: str | Path) -> None:
+    def run_forever(
+        self, *, runner: str | Path, state_path: str | Path, stop: Event | None = None,
+    ) -> None:
         LOGGER.info(
             "Daily scheduler started timezone=%s schedule=%02d:%02d poll=%ss",
             self.config.timezone,
@@ -136,11 +143,14 @@ class DailyResearchScheduler:
             self.config.run_minute,
             self.config.poll_seconds,
         )
-        while True:
+        while stop is None or not stop.is_set():
             try:
                 result = self.run_once(runner=runner, state_path=state_path)
                 if result != "NOT_DUE":
                     LOGGER.info("Daily scheduler attempt result=%s", result)
             except Exception:
                 LOGGER.exception("Daily scheduler iteration failed")
-            time.sleep(self.config.poll_seconds)
+            if stop is None:
+                time.sleep(self.config.poll_seconds)
+            else:
+                stop.wait(self.config.poll_seconds)

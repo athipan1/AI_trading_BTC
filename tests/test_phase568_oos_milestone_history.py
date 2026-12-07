@@ -312,7 +312,7 @@ def test_phase568_rejects_candidate_pin_change_and_tampering(tmp_path: Path) -> 
 
 
 def test_phase568_daily_wiring_runs_after_promotion_before_line_alert() -> None:
-    script = Path("scripts/run_phase562_daily.sh").read_text(encoding="utf-8")
+    script = Path("scripts/run_phase562_daily_pipeline.sh").read_text(encoding="utf-8")
 
     phase563 = script.index("scripts/run_phase563_oos_promotion_gate.py")
     phase568 = script.index("scripts/run_phase568_oos_milestone_history.py")
