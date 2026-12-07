@@ -74,9 +74,9 @@ class ResearchAdmission(MaintenanceGate):
             fd = self._open_private(LEASE, os.O_RDWR)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                if retirement_phase(self) not in ("NONE", "ACCEPTED"):
+                phase, mode = retirement_phase(self), policy(self)
+                if phase not in ("NONE", "ACCEPTED") or (phase == "ACCEPTED" and mode != "PROOT_ONLY"):
                     raise ValueError("research retirement pending acceptance")
-                mode = policy(self)
                 if mode != "LEGACY" and (
                     mode != "PROOT_ONLY" or not owner_report(self, ROOT)["owner_observed"]
                 ):
