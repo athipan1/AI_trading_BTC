@@ -14,7 +14,7 @@ from functools import wraps
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
-from app.auto_trading.maintenance import ROOT, MaintenanceGate
+from app.auto_trading.maintenance import GATE_DIR, ROOT, MaintenanceGate
 
 WRITER_DIR = ROOT / "state" / "trading-writers"
 NAMES = frozenset({"spot", "futures", "spot-auto", "futures-short", "spot-monitor"})
@@ -86,4 +86,14 @@ def required_writer(name: str) -> Iterator[None]:
     with writer_lease(name) as acquired:
         if not acquired:
             raise WriterBusy("Trading writer busy or unavailable")
+        yield
+
+
+@contextmanager
+def required_entry(*, gate: MaintenanceGate | None = None) -> Iterator[None]:
+    """Keep the existing entry gate held across a manual entry transaction."""
+    current = gate if gate is not None else MaintenanceGate(GATE_DIR)
+    with current.entry_permission() as mode:
+        if mode != "NORMAL":
+            raise WriterBusy("Trading entry blocked by maintenance gate")
         yield
