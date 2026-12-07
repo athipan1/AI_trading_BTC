@@ -256,7 +256,9 @@ def capture_legacy(gate: MaintenanceGate, root: Path) -> dict[str, Any]:
             "schema_version": 1, "boot_id": boot_identity(), "at": datetime.now(UTC).isoformat(),
             "references": refs,
         })
-        return {"status": "CAPTURED", "references": refs, "stop_authorized": False, "restart_authorized": False}
+        return {
+            "status": "CAPTURED", "references": refs, "stop_authorized": False, "restart_authorized": False,
+        }
 
 
 def captured_refs(gate: MaintenanceGate) -> list[dict[str, Any]]:
@@ -304,7 +306,8 @@ def select_proot(gate: MaintenanceGate, root: Path, legacy_lock: Path | None) ->
                 observed = scan(root)
                 if (
                     not all(pid_absent(row["pid"]) for row in refs)
-                    or not observed["scan_available"] or observed["schedulers"] or observed["visible_job_pids"]
+                    or not observed["scan_available"] or observed["schedulers"]
+                    or observed["visible_job_pids"]
                     or tracked_conflict(root, os.getpid()) or not legacy_lock_absent(legacy_lock)
                 ):
                     raise ValueError("offline research boundary unverified")
