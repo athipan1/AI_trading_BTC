@@ -37,6 +37,7 @@ Exporter commands: exporter-start|exporter-stop|exporter-restart|exporter-status
 Health commands: health-start|health-stop|health-disable|health-restart|health-status.
 Recovery commands: recovery-start|recovery-stop|recovery-disable|recovery-status|recovery-reset.
 Native maintenance: maintenance-preflight|maintenance-inspect (read-only; full restart blocked).
+Offline handoff: maintenance-handoff-capture|maintenance-handoff-status|maintenance-handoff-start.
 Docker Compose is
 preferred on Linux/VPS. Existing Termux installations fall back to the
 native/proot runtime.
@@ -516,7 +517,43 @@ termux_guarded_restart() {
   return 1
 }
 
+termux_handoff() (
+  local action="$1" research_lock
+  shift
+  load_env
+  export PYTHONPATH="$REPO_ROOT"
+  cd "$REPO_ROOT"
+  if [[ "$action" == start-offline ]]; then
+    if ! research_lock="$(
+      [[ -f "$PHASE562_CONFIG" ]] || exit 1
+      source "$PHASE562_CONFIG" >/dev/null 2>&1 || exit 1
+      [[ "${REPO_DIR:-}" == "$REPO_ROOT" && "${RESEARCH_DIR:-}" == /* ]] || exit 1
+      printf '%s' "${LOCK_DIR:-$RESEARCH_DIR/.phase562_daily.lock}"
+    )"; then
+      echo "Offline handoff blocked: research configuration unverified." >&2
+      return 1
+    fi
+    python -m app.auto_trading.offline_handoff "$action" "$@" --research-lock "$research_lock"
+  else
+    python -m app.auto_trading.offline_handoff "$action" "$@"
+  fi
+)
+
 termux_start() {
+  local gate="$REPO_ROOT/state/maintenance"
+  if [[ -e "$gate/handoff.pending" || -L "$gate/handoff.pending" ]]; then
+    echo "Native start blocked: offline handoff pending review." >&2
+    return 1
+  fi
+  if [[ -d "$gate" && "${BTC_INTERNAL_NATIVE_START:-}" != 1 ]]; then
+    (cd "$REPO_ROOT" && export PYTHONPATH="$REPO_ROOT" && python -m app.auto_trading.offline_handoff native-start)
+    return
+  fi
+  unset BTC_INTERNAL_NATIVE_START
+  termux_start_impl
+}
+
+termux_start_impl() {
   load_env
   require_env
   export PYTHONPATH="$REPO_ROOT"
@@ -640,7 +677,7 @@ case "$BACKEND:$COMMAND" in
   docker:start) docker_start ;;
   docker:stop) docker_stop ;;
   docker:restart) docker_stop; docker_start ;;
-  docker:maintenance-preflight|docker:maintenance-inspect) echo "Guarded update preflight is native Termux-only." >&2; exit 2 ;;
+  docker:maintenance-preflight|docker:maintenance-inspect|docker:maintenance-handoff-*) echo "Guarded update preflight is native Termux-only." >&2; exit 2 ;;
   docker:status) docker_status ;;
   docker:logs) docker_logs ;;
   docker:doctor) docker_doctor ;;
@@ -678,6 +715,9 @@ case "$BACKEND:$COMMAND" in
   termux:restart) termux_guarded_restart ;;
   termux:maintenance-preflight) termux_maintenance_preflight ;;
   termux:maintenance-inspect) termux_maintenance_inspect ;;
+  termux:maintenance-handoff-capture) shift; termux_handoff capture "$@" ;;
+  termux:maintenance-handoff-status) shift; termux_handoff status "$@" ;;
+  termux:maintenance-handoff-start) shift; termux_handoff start-offline "$@" ;;
   termux:status) termux_status ;;
   termux:logs) termux_logs ;;
   termux:doctor) termux_doctor ;;
