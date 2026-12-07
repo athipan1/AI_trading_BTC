@@ -237,7 +237,8 @@ def idle_candidates(
         or observed["visible_job_pids"] or any(row.get("visible_children") != [] for row in rows)
         or any(
             not owner.valid_reference(row) or expected.get(row["pid"], {}).get("start") != row["start"]
-            or expected.get(row["pid"], {}).get("environment", row.get("environment")) != row.get("environment")
+            or expected.get(row["pid"], {}).get("environment", row.get("environment"))
+            != row.get("environment")
             or row.get("invocation_observed") is not True
             or row.get("environment") not in ("NATIVE_TERMUX", "PROOT_OBSERVED")
             or row.get("checkout") != "SAME_PATH"
@@ -430,6 +431,20 @@ def runner_scope_matches(
         return False
 
 
+def bootstrap_scope_allowed(gate: ResearchAdmission, root: Path, lock: Path | None) -> bool:
+    if lock is None or owner.policy(gate) != "PROOT_ONLY" or not runner_scope_matches(
+        gate, root, bootstrap_lock=lock,
+    ):
+        return False
+    try:
+        row = record(gate)
+        if row["phase"] == "ACTIVATED":
+            verify_baseline(row, root, Path(os.environ["RESEARCH_DIR"]), lock)
+        return True
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return False
+
+
 def accept(gate: ResearchAdmission, root: Path, research: Path, lock: Path) -> dict[str, Any]:
     with idle_boundary(gate, lock_scheduler=False):
         row = record(gate)
@@ -474,7 +489,7 @@ def status(gate: ResearchAdmission, root: Path) -> dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("scope", "guest-scope", "status", "review", *CONFIRMATIONS))
+    parser.add_argument("command", choices=("scope", "guest-scope", "status", "review", "bootstrap-check", *CONFIRMATIONS))
     parser.add_argument("--research-dir", type=Path)
     parser.add_argument("--research-lock", type=Path)
     parser.add_argument("--pipeline-python", default="")
@@ -500,11 +515,16 @@ def main() -> int:
                 }
             elif args.command == "review":
                 result = review(gate, ROOT, research, lock)
+            elif args.command == "bootstrap-check":
+                if not bootstrap_scope_allowed(gate, ROOT, lock):
+                    raise Blocked("BOOTSTRAP_SCOPE_OR_BASELINE_UNVERIFIED")
+                result = {"status": "BOOTSTRAP_SCOPE_MATCHED"}
             else:
                 if args.confirm != CONFIRMATIONS[args.command]:
                     raise Blocked("EXPLICIT_CONFIRMATION_REQUIRED")
                 actions = {
-                    "prepare": prepare, "retire-native": retire_native, "activate": activate, "accept": accept,
+                    "prepare": prepare, "retire-native": retire_native,
+                    "activate": activate, "accept": accept,
                 }
                 result = actions[args.command](gate, ROOT, research, lock)
         result.update(stop_authorized=False, restart_authorized=False)
