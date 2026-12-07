@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import signal
 from pathlib import Path
 from threading import Event
 
+from app.auto_trading.maintenance import ROOT
 from app.research.admission import DEFERRED, RESEARCH_GATE_DIR, ResearchAdmission
+from app.research.cross_environment import CONFIRM, RUNNER, STATE, dependency_check, startup_blockers
 from app.research.daily_scheduler import DailyResearchScheduler, DailySchedulerConfig
 
 
@@ -33,6 +36,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Evaluate the schedule once and exit. Useful for smoke tests.",
     )
+    parser.add_argument('--bootstrap-confirm', default='', help='Explicit offline research bootstrap confirmation.')
     return parser.parse_args()
 
 
@@ -59,9 +63,31 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
-    with ResearchAdmission(RESEARCH_GATE_DIR).scheduler_lease() as acquired:
+    gate = ResearchAdmission(RESEARCH_GATE_DIR)
+    bootstrap = bool(args.bootstrap_confirm)
+    if bootstrap and (
+        args.bootstrap_confirm != CONFIRM or args.once
+        or runner.resolve() != ROOT / RUNNER or state.resolve() != ROOT / STATE
+    ):
+        logging.error('Research bootstrap confirmation or scope invalid')
+        return DEFERRED
+    blockers = startup_blockers(ROOT, os.getpid(), bootstrap=bootstrap)
+    if blockers:
+        logging.error('Research scheduler startup blocked: %s', ','.join(blockers))
+        return DEFERRED
+    if bootstrap and not dependency_check()['imports_ok']:
+        logging.error('Research bootstrap interpreter imports failed')
+        return DEFERRED
+    with gate.scheduler_lease() as acquired:
         if not acquired:
             logging.error("Research scheduler lease unavailable")
+            return DEFERRED
+        blockers = startup_blockers(ROOT, os.getpid(), bootstrap=bootstrap)
+        if blockers:
+            logging.error('Research scheduler startup blocked: %s', ','.join(blockers))
+            return DEFERRED
+        if bootstrap and gate.report()['managed_admission_quiesced'] is not True:
+            logging.error('Research bootstrap requires DRAIN and idle managed job')
             return DEFERRED
         if stop.is_set():
             return 0
