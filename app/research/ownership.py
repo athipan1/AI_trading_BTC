@@ -16,6 +16,7 @@ from app.auto_trading.maintenance import ROOT, MaintenanceGate
 from app.notifications.cutover import bounded_read, process_start
 
 POLICY = "owner-policy.json"
+REQUIRED = "owner-required.json"
 HEARTBEAT = "owner-heartbeat.json"
 OWNER_FD = "BTC_RESEARCH_OWNER_FD"
 INTERPRETER = "/root/ai-trading-research-venv/bin/python"
@@ -61,9 +62,14 @@ def policy(gate: MaintenanceGate) -> str:
     try:
         value = read_record(gate, POLICY)
     except FileNotFoundError:
-        # A missing directory or unconfigured policy retains legacy behavior.
-        # Unsafe existing directories/files are never interpreted as legacy.
-        return "LEGACY"
+        # After selection, a lost policy must not reopen legacy admission.
+        try:
+            read_record(gate, REQUIRED)
+        except FileNotFoundError:
+            return "LEGACY"
+        except (OSError, ValueError, RecursionError):
+            return "UNVERIFIED"
+        return "UNVERIFIED"
     except (OSError, ValueError, RecursionError):
         return "UNVERIFIED"
     return "PROOT_ONLY" if value == {
@@ -170,7 +176,7 @@ def owner_report(gate: MaintenanceGate, root: Path) -> dict[str, Any]:
         return result
     try:
         row = read_record(gate, HEARTBEAT)
-        if row.get("pid") != result.get("pid"):
+        if row.get("pid") != result.get("pid") or row.get("at") != result.get("heartbeat_at"):
             return result
         fd = gate._open_private("scheduler.lock", os.O_RDWR)
         try:
@@ -192,7 +198,7 @@ def owner_report(gate: MaintenanceGate, root: Path) -> dict[str, Any]:
                 )
         finally:
             os.close(fd)
-    except (OSError, ValueError, KeyError, TypeError, RecursionError, NotImplementedError):
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, RecursionError, NotImplementedError):
         pass
     return result
 
@@ -216,6 +222,7 @@ def select_proot(gate: MaintenanceGate, root: Path, legacy_lock: Path | None) ->
                     or tracked_conflict(root, os.getpid()) or not legacy_lock_absent(legacy_lock)
                 ):
                     raise ValueError("offline research boundary unverified")
+                write_record(gate, REQUIRED, {"schema_version": 1})
                 write_record(gate, POLICY, {"schema_version": 1, "owner": "PROOT_ONLY"})
             finally:
                 os.close(scheduler)
