@@ -14,7 +14,7 @@ from typing import Any
 from app.auto_trading.maintenance import ATTEMPT_FILES, GATE_DIR, POSITION_FILES, MaintenanceGate
 from app.monitoring.runtime_health import SERVICES
 from app.monitoring.runtime_recovery import COOLDOWN_SECONDS, MAX_ATTEMPTS, TARGETS, WINDOW_SECONDS
-from app.research.ownership import heartbeat_observation
+from app.research.ownership import heartbeat_observation, retirement_phase
 
 MAX_BYTES = 262144
 HISTORY_LIMIT = 20
@@ -356,12 +356,14 @@ def runtime_operations(
     root = root if root is not None else Path.home() / ".local/state/btc-hermes"
     now = now if now is not None else datetime.now(UTC)
     gate = maintenance_dir if maintenance_dir is not None else GATE_DIR
-    ownership = heartbeat_observation(MaintenanceGate(gate.parent / "research-maintenance"), now)
+    research_gate = MaintenanceGate(gate.parent / "research-maintenance")
+    ownership = heartbeat_observation(research_gate, now)
     return {
         "schema_version": 1, "generated_at": now.isoformat(),
         "research_ownership": {
             "policy": ownership["policy"], "heartbeat": ownership["heartbeat"],
             "heartbeat_at": ownership.get("heartbeat_at"), "live_owner_verified": False,
+            "retirement_phase": retirement_phase(research_gate),
         },
         "read_only": True, "trade_execution": False, "promotion_allowed": False,
         "maintenance": maintenance_readiness(
