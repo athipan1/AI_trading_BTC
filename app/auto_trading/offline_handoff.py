@@ -97,7 +97,10 @@ def read_private_json(directory: Path, name: str) -> dict[str, Any]:
 
 
 def boot_identity() -> str:
-    value = bounded_read(Path("/proc/sys/kernel/random/boot_id"), 64).decode("ascii").strip()
+    try:
+        value = bounded_read(Path("/proc/sys/kernel/random/boot_id"), 64).decode("ascii").strip()
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise Blocked("BOOT_ID_UNVERIFIED") from exc
     if len(value) != 36 or any(c not in "0123456789abcdef-" for c in value):
         raise Blocked("BOOT_ID_UNVERIFIED")
     return value
@@ -216,7 +219,7 @@ def pid_absent(pid: int) -> bool:
 
 def offline_blockers(root: Path, refs: dict[str, Any]) -> list[str]:
     reasons = []
-    for name in PROCESSES:
+    for name in refs:
         pid = refs[name]["pid"]
         path = root / "runtime/pids" / (name + ".pid")
         try:
@@ -235,7 +238,7 @@ def offline_blockers(root: Path, refs: dict[str, Any]) -> list[str]:
     return reasons
 
 
-def visible_conflicts(root: Path) -> list[str]:
+def visible_conflicts(root: Path, allowed_pids: set[int] | None = None) -> list[str]:
     """Positive-only discovery; Android proc visibility cannot prove global absence."""
     scripts = {
         *(value[0] for value in COMMANDS.values()),
@@ -251,6 +254,8 @@ def visible_conflicts(root: Path) -> list[str]:
     try:
         for directory in Path("/proc").iterdir():
             if not directory.name.isdigit() or int(directory.name) == os.getpid():
+                continue
+            if allowed_pids is not None and int(directory.name) in allowed_pids:
                 continue
             try:
                 args = bounded_read(directory / "cmdline", 65536).split(b"\0")
@@ -476,6 +481,12 @@ def execute(
             reasons = fresh_flat(root, accepted_free)
             if reasons:
                 raise Blocked("POST_START_STATE_NOT_CLEAR")
+            remaining = {name: row for name, row in refs.items() if name not in COMMANDS}
+            if (
+                offline_blockers(root, remaining) or visible_conflicts(root, set(launched.values()))
+                or not lock_absent(research_lock) or not post_start(root, directory, launched)
+            ):
+                raise Blocked("POST_START_SCOPE_CHANGED")
             result = {"status": "STARTED_IN_DRAIN", "launched": launched, "blockers": []}
             atomic_json(directory, RECEIPT, result)
             with trading._lock():
@@ -503,7 +514,8 @@ def native_start(root: Path, directory: Path) -> int:
         require_no_pending(directory)
         return subprocess.run(
             ["bash", str(root / "scripts/btc-stack.sh"), "start"],
-            cwd=root, env={**os.environ, "BTC_INTERNAL_NATIVE_START": "1"}, check=False,
+            cwd=root, env={**os.environ, "BTC_INTERNAL_NATIVE_START": "1", "BTC_STACK_BACKEND": "termux"},
+            check=False,
         ).returncode
 
 
