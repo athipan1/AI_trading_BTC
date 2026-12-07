@@ -135,6 +135,7 @@ class DailyResearchScheduler:
 
     def run_forever(
         self, *, runner: str | Path, state_path: str | Path, stop: Event | None = None,
+        can_run: Callable[[], bool] | None = None,
     ) -> None:
         LOGGER.info(
             "Daily scheduler started timezone=%s schedule=%02d:%02d poll=%ss",
