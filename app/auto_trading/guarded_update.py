@@ -11,6 +11,7 @@ from typing import Any
 
 from app.auto_trading.exchange_readiness import configured_brokers, observe
 from app.auto_trading.historical_orphan_integrity import inspect_positions
+from app.auto_trading.legacy_handoff import handoff_observation, inventory_review
 from app.auto_trading.maintenance import GATE_DIR, ROOT, MaintenanceGate, local_state
 from app.auto_trading.runtime_adoption import ENGINES, adoption_status, native_identity
 from app.integrations.hermes3d.runtime_operations import MAINTENANCE_COUNT_KEYS
@@ -148,7 +149,9 @@ def preflight(
     root: Path, directory: Path, research_lock: Path | None, *, config_issue: str | None = None,
 ) -> dict[str, Any]:
     started = datetime.now(UTC)
-    exchange = observe(*configured_brokers())
+    spot, futures = configured_brokers()
+    exchange = observe(spot, futures)
+    inventory = inventory_review(spot)
     local = local_state(root / "state")
     gate = MaintenanceGate(directory)
     mode = gate.status()
@@ -167,6 +170,8 @@ def preflight(
     result.update(
         position_integrity=integrity, research_diagnostics=research,
         research_admission=ResearchAdmission(root / "state" / "research-maintenance").report(),
+        legacy_handoff=handoff_observation(root, Path("/proc")),
+        spot_inventory_review=inventory,
     )
     result.update(started_at=started.isoformat(), checked_at=datetime.now(UTC).isoformat())
     return result
@@ -186,6 +191,7 @@ def main() -> int:
                     ROOT, Path("/proc"), args.research_lock, config_issue=args.config_issue,
                 ),
                 "research_admission": ResearchAdmission(ROOT / "state" / "research-maintenance").report(),
+                "legacy_handoff": handoff_observation(ROOT, Path("/proc")),
                 "readiness": "BLOCKED", "restart_authorized": False,
             }
         else:
