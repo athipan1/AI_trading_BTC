@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from app.auto_trading.historical_orphan_integrity import inspect_positions, quarantine_issues
+from app.auto_trading.maintenance import POSITION_FILES
 from app.auto_trading.state_store import AutoTradeStateStore
 from app.monitoring.binance_fill_reconciler import PositionFillReconciler
 from app.monitoring.position_store import PositionStore
@@ -383,3 +386,102 @@ def test_ema_rejects_malformed_exchange_payload(tmp_path: Path, monkeypatch) -> 
             order_id="9324710", reason="test", operator_confirmed_discontinuity=True,
         )
     assert store.load()[0]["status"] == "SL_HIT"
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_historical_integrity_accepts_actual_quarantine_contract(tmp_path: Path, dynamic: bool) -> None:
+    if dynamic:
+        service, store, _ = ema_service(tmp_path)
+    else:
+        store = local_store(tmp_path)
+        service = SpotOrphanAuditService(
+            broker=FakeBroker(),  # type: ignore[arg-type]
+            position_store=store,
+        )
+    row = service.quarantine(
+        order_id="9324710", reason="historical audit", operator_confirmed_discontinuity=dynamic,
+    )
+    before = store.path.read_bytes()
+    assert quarantine_issues(row, now=datetime.now(UTC)) == []
+    assert store.path.read_bytes() == before
+    assert store.load()[0]["status"] == "ORPHANED"
+
+
+@pytest.mark.parametrize("change,expected", [
+    ("missing_check", "AUDIT_CHECKS_INCOMPLETE"),
+    ("numeric_check", "AUDIT_CHECKS_INCOMPLETE"),
+    ("missing_zero", "EXCHANGE_LINEAGE_INCONSISTENT"),
+    ("bool_zero", "EXCHANGE_LINEAGE_INCONSISTENT"),
+    ("wrong_order", "AUDIT_IDENTITY_MISMATCH"),
+    ("wrong_exchange", "AUDIT_IDENTITY_MISMATCH"),
+    ("found_fill", "EXCHANGE_LINEAGE_INCONSISTENT"),
+    ("fake_close", "EXIT_OR_PNL_INCONSISTENT"),
+    ("missing_pnl", "EXIT_OR_PNL_INCONSISTENT"),
+    ("future_audit", "AUDIT_TIMESTAMPS_INVALID"),
+    ("missing_confirmation", "EMA_QUARANTINE_EVIDENCE_INCOMPLETE"),
+    ("bad_attempt", "EMA_QUARANTINE_EVIDENCE_INCOMPLETE"),
+])
+def test_historical_integrity_rejects_inconsistent_audit(
+    tmp_path: Path, change: str, expected: str,
+) -> None:
+    service, store, _ = ema_service(tmp_path)
+    row = service.quarantine(
+        order_id="9324710", reason="historical audit", operator_confirmed_discontinuity=True,
+    )
+    evidence = row["orphaned_evidence"]
+    if change == "missing_check":
+        evidence["checks"].pop("entry_order_not_found")
+    elif change == "numeric_check":
+        evidence["checks"]["entry_order_not_found"] = 1
+    elif change == "missing_zero":
+        evidence.pop("entry_history_count")
+    elif change == "bool_zero":
+        evidence["entry_fill_count"] = False
+    elif change == "wrong_order":
+        evidence["entry_order_id"] = "other"
+    elif change == "wrong_exchange":
+        evidence["exchange"] = "production"
+    elif change == "found_fill":
+        evidence["entry_fills_lookup"] = "FOUND"
+    elif change == "fake_close":
+        row["net_realized_pnl"] = 0
+    elif change == "missing_pnl":
+        row.pop("net_realized_pnl")
+    elif change == "future_audit":
+        evidence["audited_at"] = "2999-01-01T00:00:00+00:00"
+    elif change == "missing_confirmation":
+        evidence.pop("operator_confirmed_discontinuity")
+    elif change == "bad_attempt":
+        evidence["strategy_states"]["triple_ema"]["order_attempt"]["order_id"] = "other"
+    before = store.path.read_bytes()
+    assert expected in quarantine_issues(row, now=datetime.now(UTC))
+    assert store.path.read_bytes() == before
+
+
+def test_historical_integrity_counts_and_blocks_only_unverified_orphans(tmp_path: Path) -> None:
+    service, store, _ = ema_service(tmp_path)
+    row = service.quarantine(
+        order_id="9324710", reason="historical audit", operator_confirmed_discontinuity=True,
+    )
+    spot = PositionStore(tmp_path / POSITION_FILES[0])
+    futures = PositionStore(tmp_path / POSITION_FILES[1])
+    spot.save([row])
+    futures.save([])
+    before = spot.path.read_bytes()
+    report = inspect_positions(tmp_path)
+    assert report["orphaned_clear"] is True
+    assert report["stores"][POSITION_FILES[0]]["historical_quarantined"] == 1
+    assert report["stores"][POSITION_FILES[0]]["unverified_orphans"] == 0
+    assert "9324710" not in str(report)
+    assert spot.path.read_bytes() == before
+    futures.save([row])
+    assert not inspect_positions(tmp_path)["orphaned_clear"]
+    futures.save([])
+    spot.save([row, row])
+    report = inspect_positions(tmp_path)
+    assert report["orphaned_clear"] is False
+    assert report["stores"][POSITION_FILES[0]]["reason_counts"]["DUPLICATE_ORDER_ID"] == 2
+    spot.save([row, {"status": "OTHER"}])
+    assert not inspect_positions(tmp_path)["orphaned_clear"]
+    spot.path.unlink()
+    assert not inspect_positions(tmp_path)["orphaned_clear"]

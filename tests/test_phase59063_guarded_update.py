@@ -173,3 +173,77 @@ def test_no_mutating_lifecycle_calls_in_guarded_dispatch() -> None:
     assert "termux:restart) termux_guarded_restart ;;" in script
     assert "termux:maintenance-preflight) termux_maintenance_preflight ;;" in script
     assert "termux:restart) termux_stop" not in script
+
+
+def test_research_diagnostics_distinguish_missing_children_and_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(guarded_update, "native_identity", lambda *args: (123, "42"))
+    proc = tmp_path / "proc"
+    lock = tmp_path / ".phase562_daily.lock"
+
+    def diagnose() -> dict[str, str]:
+        return guarded_update.research_diagnostics(tmp_path, proc, lock)
+
+    assert guarded_update.research_diagnostics(
+        tmp_path, proc, None, config_issue="CONFIG_SCOPE_MISMATCH",
+    ) == {"status": "UNVERIFIED", "reason": "CONFIG_SCOPE_MISMATCH"}
+    assert diagnose()["reason"] == "PROC_CHILDREN_UNAVAILABLE"
+    lock.mkdir()
+    assert diagnose() == {"status": "ACTIVE_OR_STALE_LOCK", "reason": "RUNNER_LOCK_PRESENT"}
+    lock.rmdir()
+    children = proc / "123/task/123/children"
+    children.parent.mkdir(parents=True)
+    children.write_text("not-a-pid")
+    assert diagnose()["reason"] == "PROC_CHILDREN_INVALID"
+    children.write_text("456 ")
+    assert diagnose() == {"status": "ACTIVE_CHILD", "reason": "SCHEDULER_CHILD_PRESENT"}
+    children.write_text("")
+    assert diagnose() == {"status": "IDLE_OBSERVED", "reason": "NO_CHILD_OR_LOCK_OBSERVED"}
+    lock.symlink_to(children)
+    assert diagnose()["reason"] == "LOCK_TYPE_INVALID"
+
+
+def test_inspection_never_calls_exchange_or_changes_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(guarded_update, "ROOT", tmp_path)
+    monkeypatch.setattr("sys.argv", ["guarded_update", "inspect", "--config-issue", "CONFIG_MISSING"])
+
+    def forbidden() -> None:
+        pytest.fail("inspection must never call exchange probes")
+
+    monkeypatch.setattr(guarded_update, "configured_brokers", forbidden)
+    assert guarded_update.main() == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["readiness"] == "BLOCKED"
+    assert result["restart_authorized"] is False
+    assert result["research_diagnostics"]["reason"] == "CONFIG_MISSING"
+    assert not list(tmp_path.iterdir())
+
+
+def test_inspect_dispatch_reports_missing_config_without_leaking_values(tmp_path: Path) -> None:
+    script = tmp_path / "scripts/btc-stack.sh"
+    script.parent.mkdir()
+    script.write_text((ROOT / "scripts/btc-stack.sh").read_text())
+    (tmp_path / ".env").write_text("")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    python = fake_bin / "python"
+    shell = shutil.which("sh")
+    assert shell is not None
+    python.write_text(f'#!{shell}\nprintf "%s\\n" "$@"\nexit 1\n')
+    python.chmod(0o700)
+    env = {
+        **os.environ, "BTC_STACK_BACKEND": "termux",
+        "PHASE562_CONFIG": str(tmp_path / "missing.env"),
+        "PATH": str(fake_bin) + ":" + os.environ["PATH"],
+    }
+    result = subprocess.run(
+        ["bash", str(script), "maintenance-inspect"], env=env, capture_output=True, text=True,
+    )
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [
+        "-m", "app.auto_trading.guarded_update", "inspect", "--config-issue", "CONFIG_MISSING",
+    ]
+    assert not (tmp_path / "runtime").exists()

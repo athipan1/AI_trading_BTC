@@ -36,7 +36,7 @@ AI commands: ai-enable|ai-disable|ai-start|ai-stop|ai-restart|ai-status.
 Exporter commands: exporter-start|exporter-stop|exporter-restart|exporter-status.
 Health commands: health-start|health-stop|health-disable|health-restart|health-status.
 Recovery commands: recovery-start|recovery-stop|recovery-disable|recovery-status|recovery-reset.
-Native maintenance: maintenance-preflight (read-only; full restart blocked pending safe handoff).
+Native maintenance: maintenance-preflight|maintenance-inspect (read-only; full restart blocked).
 Docker Compose is
 preferred on Linux/VPS. Existing Termux installations fall back to the
 native/proot runtime.
@@ -476,23 +476,37 @@ termux_recovery_optional() {
   fi
 }
 
-termux_maintenance_preflight() (
+termux_maintenance_report() (
+  local command="$1" research_lock config_issue
   load_env
   export PYTHONPATH="$REPO_ROOT"
   cd "$REPO_ROOT"
-  local research_lock
-  # Use the same trusted shell config as the daily runner. Never print config values.
+  # Derive the path using the same trusted config as the daily runner.
+  # Never print config values or source errors.
   if research_lock="$(
-    [[ -f "$PHASE562_CONFIG" ]] || exit 1
-    source "$PHASE562_CONFIG" >/dev/null 2>&1 || exit 1
-    [[ "${REPO_DIR:-}" == "$REPO_ROOT" && "${RESEARCH_DIR:-}" == /* ]] || exit 1
+    [[ -f "$PHASE562_CONFIG" ]] || exit 11
+    source "$PHASE562_CONFIG" >/dev/null 2>&1 || exit 12
+    [[ "${REPO_DIR:-}" == "$REPO_ROOT" && "${RESEARCH_DIR:-}" == /* ]] || exit 13
     printf '%s' "${LOCK_DIR:-$RESEARCH_DIR/.phase562_daily.lock}"
   )"; then
-    python -m app.auto_trading.guarded_update preflight --research-lock "$research_lock"
+    python -m app.auto_trading.guarded_update "$command" --research-lock "$research_lock"
   else
-    python -m app.auto_trading.guarded_update preflight
+    case "$?" in
+      11) config_issue=CONFIG_MISSING ;;
+      13) config_issue=CONFIG_SCOPE_MISMATCH ;;
+      *) config_issue=CONFIG_READ_FAILED ;;
+    esac
+    python -m app.auto_trading.guarded_update "$command" --config-issue "$config_issue"
   fi
 )
+
+termux_maintenance_preflight() {
+  termux_maintenance_report preflight
+}
+
+termux_maintenance_inspect() {
+  termux_maintenance_report inspect
+}
 
 termux_guarded_restart() {
   # Phase 5.9.0.6.3 deliberately refuses full-stack restart until a
@@ -626,7 +640,7 @@ case "$BACKEND:$COMMAND" in
   docker:start) docker_start ;;
   docker:stop) docker_stop ;;
   docker:restart) docker_stop; docker_start ;;
-  docker:maintenance-preflight) echo "Guarded update preflight is native Termux-only." >&2; exit 2 ;;
+  docker:maintenance-preflight|docker:maintenance-inspect) echo "Guarded update preflight is native Termux-only." >&2; exit 2 ;;
   docker:status) docker_status ;;
   docker:logs) docker_logs ;;
   docker:doctor) docker_doctor ;;
@@ -663,6 +677,7 @@ case "$BACKEND:$COMMAND" in
   termux:stop) termux_stop ;;
   termux:restart) termux_guarded_restart ;;
   termux:maintenance-preflight) termux_maintenance_preflight ;;
+  termux:maintenance-inspect) termux_maintenance_inspect ;;
   termux:status) termux_status ;;
   termux:logs) termux_logs ;;
   termux:doctor) termux_doctor ;;
