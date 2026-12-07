@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT, MaintenanceGate
+from app.research.ownership import inherited_owner, owner_report, policy, runner_allowed, scheduler_allowed
 
 RESEARCH_GATE_DIR = ROOT / "state" / "research-maintenance"
 DEFERRED = 75
@@ -66,6 +67,9 @@ class ResearchAdmission(MaintenanceGate):
             fd = self._open_private(LEASE, os.O_RDWR)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                mode = policy(self)
+                if mode != "LEGACY" and (mode != "PROOT_ONLY" or not owner_report(self, ROOT)["owner_observed"]):
+                    raise ValueError("research ownership unverified")
                 self._write_mode("NORMAL")
             finally:
                 os.close(fd)
@@ -78,7 +82,7 @@ class ResearchAdmission(MaintenanceGate):
             try:
                 self._initialize()
                 with self._lock():
-                    if self._read_mode() == "NORMAL":
+                    if self._read_mode() == "NORMAL" and runner_allowed(self):
                         fd = self._open_private(LEASE, os.O_RDWR)
                         try:
                             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -96,24 +100,32 @@ class ResearchAdmission(MaintenanceGate):
                 os.close(fd)
 
     @contextmanager
-    def scheduler_lease(self) -> Iterator[bool]:
-        """One cooperating scheduler per checkout; legacy schedulers do not hold it."""
+    def scheduler_descriptor(self, *, bootstrap: bool = False) -> Iterator[int | None]:
+        """Lifetime singleton descriptor, shareable only with its admitted runner."""
         fd = None
         try:
             try:
                 self._initialize()
                 with self._lock():
                     self._read_mode()
+                    if not scheduler_allowed(self, bootstrap=bootstrap):
+                        raise ValueError("scheduler ownership denied")
                     fd = self._open_private("scheduler.lock", os.O_RDWR | os.O_CREAT)
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except (OSError, ValueError, NotImplementedError):
                 if fd is not None:
                     os.close(fd)
                     fd = None
-            yield fd is not None
+            yield fd
         finally:
             if fd is not None:
                 os.close(fd)
+
+    @contextmanager
+    def scheduler_lease(self) -> Iterator[bool]:
+        """Compatibility interface for unconfigured ownership."""
+        with self.scheduler_descriptor() as fd:
+            yield fd is not None
 
     def report(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -149,8 +161,14 @@ def run_daily(gate: ResearchAdmission, root: Path) -> int:
             print("RESEARCH_DEFERRED: gate paused, busy or unavailable")
             return DEFERRED
         env = {**os.environ, "BTC_RESEARCH_LEASE_FD": str(fd)}
+        descriptors = (fd,)
+        if policy(gate) == "PROOT_ONLY":
+            owner = inherited_owner(gate)
+            if owner is None:
+                return DEFERRED
+            descriptors = (fd, owner)
         completed = subprocess.run(
-            ["bash", str(root / PIPELINE)], cwd=root, env=env, pass_fds=(fd,), check=False,
+            ["bash", str(root / PIPELINE)], cwd=root, env=env, pass_fds=descriptors, check=False,
         )
         return completed.returncode if completed.returncode >= 0 else 128 - completed.returncode
 
