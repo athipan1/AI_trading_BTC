@@ -514,7 +514,15 @@ def main() -> int:
             if research is None or lock is None:
                 raise Blocked("REVIEWED_RESEARCH_SCOPE_REQUIRED")
             if args.command in ("scope", "guest-scope"):
-                scope = scope_binding(ROOT, research, lock)
+                try:
+                    scope = scope_binding(ROOT, research, lock)
+                except (OSError, ValueError, RuntimeError):
+                    print(json.dumps({
+                        "status": "SCOPE_UNVERIFIED", "research_dir": str(research),
+                        "research_lock": str(lock), "stop_authorized": False,
+                        "restart_authorized": False,
+                    }, sort_keys=True))
+                    return 1
                 if args.command == "guest-scope":
                     save_guest_scope(gate, ROOT, research, lock, args.pipeline_python)
                 result = {
