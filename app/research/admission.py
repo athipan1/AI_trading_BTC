@@ -89,6 +89,26 @@ class ResearchAdmission(MaintenanceGate):
                 # Do not LOCK_UN: the child may still hold the inherited OFD.
                 os.close(fd)
 
+    @contextmanager
+    def scheduler_lease(self) -> Iterator[bool]:
+        """One cooperating scheduler per checkout; legacy schedulers do not hold it."""
+        fd = None
+        try:
+            try:
+                self._initialize()
+                with self._lock():
+                    self._read_mode()
+                    fd = self._open_private("scheduler.lock", os.O_RDWR | os.O_CREAT)
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except (OSError, ValueError, NotImplementedError):
+                if fd is not None:
+                    os.close(fd)
+                    fd = None
+            yield fd is not None
+        finally:
+            if fd is not None:
+                os.close(fd)
+
     def report(self) -> dict[str, Any]:
         result: dict[str, Any] = {
             "requested_mode": "UNAVAILABLE", "managed_job": "UNVERIFIED",
