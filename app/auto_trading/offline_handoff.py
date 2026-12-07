@@ -122,6 +122,34 @@ def valid_reference(row: object) -> bool:
     )
 
 
+def default_invocation(root: Path, name: str, pid: int) -> bool:
+    """Only the launcher's managed default scope, not arbitrary CLI store overrides."""
+    try:
+        args = bounded_read(Path("/proc") / str(pid) / "cmdline", 65536).rstrip(b"\0").split(b"\0")
+        script = PROCESSES[name]
+        tokens = {os.fsencode(script), os.fsencode(root / script)}
+        offsets = [i for i, value in enumerate(args) if value in tokens]
+        if len(offsets) != 1:
+            return False
+        tail = args[offsets[0] + 1:]
+        if name == "spot-monitor":
+            return (
+                len(tail) == 3 and tail[:2] == [b"--watch", b"--interval-seconds"]
+                and tail[2].isdigit() and len(tail[2]) <= 9 and int(tail[2]) >= 5
+            )
+        if name in COMMANDS:
+            return tail == [os.fsencode(value) for value in COMMANDS[name][1:]]
+        if name == "trading-runtime":
+            return tail == [b"uvicorn", b"app.api.main:app", b"--host", b"0.0.0.0", b"--port", b"8000"]
+        return tail == [
+            b"--runner", b"scripts/run_phase562_daily.sh",
+            b"--state", b"runtime/phase562_daily_scheduler_state.json",
+            b"--timezone", b"Asia/Bangkok", b"--hour", b"7", b"--minute", b"10", b"--poll-seconds", b"60",
+        ]
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def capture(root: Path, directory: Path) -> dict[str, Any]:
     processes = handoff_observation(root, Path("/proc"))["processes"]
     if any(
@@ -130,6 +158,8 @@ def capture(root: Path, directory: Path) -> dict[str, Any]:
         for name in PROCESSES
     ):
         raise Blocked("LEGACY_IDENTITY_UNVERIFIED")
+    if not all(default_invocation(root, name, processes[name]["pid"]) for name in PROCESSES):
+        raise Blocked("LEGACY_SCOPE_UNVERIFIED")
     if any(processes[name].get("initial_credentials") != "MATCH" for name in CREDENTIAL_ROLES):
         raise Blocked("INITIAL_CREDENTIALS_UNVERIFIED")
     refs = {name: {key: processes[name][key] for key in ("pid", "start")} for name in PROCESSES}
@@ -141,6 +171,13 @@ def capture(root: Path, directory: Path) -> dict[str, Any]:
         "captured_at": datetime.now(UTC).isoformat(), "references": refs,
         "salt": salt, "credential_binding": credential_binding(salt),
     }
+    current = handoff_observation(root, Path("/proc"))["processes"]
+    if any(
+        not valid_reference(current.get(name)) or current[name]["pid"] != refs[name]["pid"]
+        or current[name]["start"] != refs[name]["start"]
+        for name in PROCESSES
+    ) or any(current[name].get("initial_credentials") != "MATCH" for name in CREDENTIAL_ROLES):
+        raise Blocked("LEGACY_IDENTITY_CHANGED")
     atomic_json(directory, CAPTURE, record)
     return {"status": "CAPTURED", "references": refs, "stop_authorized": False, "restart_authorized": False}
 
@@ -252,9 +289,14 @@ def flat_blockers(
         reasons.append("LOCAL_STATE_NOT_CLEAR")
     if integrity.get("orphaned_clear") is not True:
         reasons.append("ORPHAN_INTEGRITY_UNVERIFIED")
-    if validation.get("status") != "OBSERVED" or validation.get("unresolved") != 0:
+    if (
+        validation.get("status") != "OBSERVED" or type(validation.get("unresolved")) is not int
+        or validation["unresolved"] != 0
+    ):
         reasons.append("VALIDATION_STORE_NOT_CLEAR")
     try:
+        if not all(isinstance(inventory.get(key), str) for key in ("btc_free", "btc_locked")):
+            raise ValueError("inventory format")
         free, locked = Decimal(inventory["btc_free"]), Decimal(inventory["btc_locked"])
         present = exchange.get("spot_btc_inventory")
         if (
@@ -293,6 +335,11 @@ def config_supported(root: Path) -> bool:
         and settings.phase41_validation_position_store == "state/phase41-validation-positions.json"
         and settings.symbol == "BTC/USDT" and settings.timeframe == "1h"
         and settings.hermes3d_event_journal == "state/hermes3d-events.jsonl"
+        and settings.hermes3d_spot_position_store == "state/binance-testnet-positions.json"
+        and settings.hermes3d_futures_position_store == "state/binance-futures-testnet-short-positions.json"
+        and settings.hermes3d_baseline_state_store == "state/binance-testnet-auto-baseline.json"
+        and settings.hermes3d_triple_ema_state_store == "state/binance-testnet-auto-triple-ema.json"
+        and settings.hermes3d_futures_short_state_store == "state/binance-futures-testnet-short-auto.json"
     )
 
 
