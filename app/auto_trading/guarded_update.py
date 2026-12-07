@@ -197,7 +197,9 @@ def main() -> int:
                 "research_admission": ResearchAdmission(ROOT / "state" / "research-maintenance").report(),
                 "legacy_handoff": handoff_observation(ROOT, Path("/proc")),
                 "research_processes": research_process_scan(ROOT),
-                "research_ownership": owner_report(MaintenanceGate(ROOT / "state/research-maintenance"), ROOT),
+                "research_ownership": owner_report(
+                    MaintenanceGate(ROOT / "state/research-maintenance"), ROOT,
+                ),
                 "readiness": "BLOCKED", "restart_authorized": False,
             }
         else:
