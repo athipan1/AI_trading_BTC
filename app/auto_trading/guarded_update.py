@@ -10,60 +10,98 @@ from pathlib import Path
 from typing import Any
 
 from app.auto_trading.exchange_readiness import configured_brokers, observe
-from app.auto_trading.maintenance import GATE_DIR, POSITION_FILES, ROOT, MaintenanceGate, local_state
+from app.auto_trading.historical_orphan_integrity import inspect_positions
+from app.auto_trading.maintenance import GATE_DIR, ROOT, MaintenanceGate, local_state
 from app.auto_trading.runtime_adoption import ENGINES, adoption_status, native_identity
 from app.integrations.hermes3d.runtime_operations import MAINTENANCE_COUNT_KEYS
 from app.notifications.cutover import bounded_read
 
 SCHEDULER = "scripts/run_phase562_termux_scheduler.py"
-STATE_LIMIT = 16 * 1024 * 1024
 
 
 def orphan_free(state_dir: Path) -> bool:
-    """An ORPHANED or unreadable record must not be treated as flat."""
-    try:
-        for name in POSITION_FILES:
-            rows = json.loads(bounded_read(state_dir / name, STATE_LIMIT))
-            if not isinstance(rows, list):
-                return False
-            if any(
-                not isinstance(row, dict) or row.get("status") not in {"OPEN", "TP_HIT", "SL_HIT", "CLOSED"}
-                for row in rows
-            ):
-                return False
-        return True
-    except (OSError, ValueError, TypeError, RecursionError):
-        return False
+    """Compatibility wrapper; a valid historical quarantine is not an active orphan."""
+    return inspect_positions(state_dir)["orphaned_clear"] is True
 
 
-def research_observation(root: Path, proc: Path, lock: Path | None) -> str:
-    """Point-in-time scheduler child/runner-lock observation, never a quiescence lock."""
-    if lock is None or not lock.is_absolute():
-        return "UNVERIFIED"
+CONFIG_ISSUES = ("CONFIG_MISSING", "CONFIG_READ_FAILED", "CONFIG_SCOPE_MISMATCH")
+
+
+def research_diagnostics(
+    root: Path, proc: Path, lock: Path | None, *, config_issue: str | None = None,
+) -> dict[str, str]:
+    """Fixed reason codes, no paths or raw process/config data; never a quiescence proof."""
+    def result(status: str, reason: str) -> dict[str, str]:
+        return {"status": status, "reason": reason}
+
+    if config_issue in CONFIG_ISSUES:
+        return result("UNVERIFIED", config_issue)
+    if lock is None:
+        return result("UNVERIFIED", "LOCK_PATH_UNCONFIGURED")
+    if not lock.is_absolute():
+        return result("UNVERIFIED", "LOCK_PATH_NOT_ABSOLUTE")
     try:
         if lock.parent.resolve(strict=True) != lock.parent or not lock.parent.is_dir():
-            return "UNVERIFIED"
+            return result("UNVERIFIED", "LOCK_PARENT_UNSAFE")
+    except (OSError, ValueError, RuntimeError):
+        return result("UNVERIFIED", "LOCK_PARENT_UNAVAILABLE")
+
+    try:
         pid, start = native_identity(root, proc, "phase562-scheduler", SCHEDULER)
-        children = proc / str(pid) / "task" / str(pid) / "children"
-        if bounded_read(children, 65536).strip():
-            return "ACTIVE_CHILD"
+    except (OSError, ValueError, RuntimeError, RecursionError):
+        return result("UNVERIFIED", "SCHEDULER_IDENTITY_UNVERIFIED")
+    children = proc / str(pid) / "task" / str(pid) / "children"
+
+    def check_children() -> dict[str, str] | None:
+        try:
+            raw = bounded_read(children, 65536)
+        except FileNotFoundError:
+            return result("UNVERIFIED", "PROC_CHILDREN_UNAVAILABLE")
+        except PermissionError:
+            return result("UNVERIFIED", "PROC_CHILDREN_DENIED")
+        except (OSError, ValueError):
+            return result("UNVERIFIED", "PROC_CHILDREN_UNREADABLE")
+        if raw.strip():
+            if any(not part.isdigit() or len(part) > 10 or int(part) <= 1 for part in raw.split()):
+                return result("UNVERIFIED", "PROC_CHILDREN_INVALID")
+            return result("ACTIVE_CHILD", "SCHEDULER_CHILD_PRESENT")
+        return None
+
+    def check_lock() -> dict[str, str] | None:
         try:
             info = lock.lstat()
         except FileNotFoundError:
-            pass
-        else:
-            return "ACTIVE_OR_STALE_LOCK" if stat.S_ISDIR(info.st_mode) else "UNVERIFIED"
+            # Do not infer absence if the parent disappeared during the observation.
+            try:
+                if lock.parent.resolve(strict=True) != lock.parent or not lock.parent.is_dir():
+                    return result("UNVERIFIED", "LOCK_PARENT_UNSAFE")
+            except (OSError, ValueError, RuntimeError):
+                return result("UNVERIFIED", "LOCK_PARENT_UNAVAILABLE")
+            return None
+        except (OSError, ValueError):
+            return result("UNVERIFIED", "LOCK_UNREADABLE")
+        if stat.S_ISDIR(info.st_mode):
+            return result("ACTIVE_OR_STALE_LOCK", "RUNNER_LOCK_PRESENT")
+        return result("UNVERIFIED", "LOCK_TYPE_INVALID")
+
+    # A visible runner lock blocks even if the kernel children interface is unavailable.
+    lock_result = check_lock()
+    if lock_result is not None:
+        return lock_result
+    child_result = check_children()
+    if child_result is not None:
+        return child_result
+    try:
         if native_identity(root, proc, "phase562-scheduler", SCHEDULER) != (pid, start):
-            return "UNVERIFIED"
-        if bounded_read(children, 65536).strip():
-            return "ACTIVE_CHILD"
-        try:
-            lock.lstat()
-        except FileNotFoundError:
-            return "IDLE_OBSERVED"
-        return "ACTIVE_OR_STALE_LOCK"
+            return result("UNVERIFIED", "SCHEDULER_IDENTITY_CHANGED")
     except (OSError, ValueError, RuntimeError, RecursionError):
-        return "UNVERIFIED"
+        return result("UNVERIFIED", "SCHEDULER_IDENTITY_CHANGED")
+    return check_children() or check_lock() or result("IDLE_OBSERVED", "NO_CHILD_OR_LOCK_OBSERVED")
+
+
+def research_observation(root: Path, proc: Path, lock: Path | None) -> str:
+    """Preserve the Phase 5.9.0.6.3 observation contract."""
+    return research_diagnostics(root, proc, lock)["status"]
 
 
 def build_report(
@@ -105,7 +143,9 @@ def build_report(
     }
 
 
-def preflight(root: Path, directory: Path, research_lock: Path | None) -> dict[str, Any]:
+def preflight(
+    root: Path, directory: Path, research_lock: Path | None, *, config_issue: str | None = None,
+) -> dict[str, Any]:
     started = datetime.now(UTC)
     exchange = observe(*configured_brokers())
     local = local_state(root / "state")
@@ -116,22 +156,35 @@ def preflight(root: Path, directory: Path, research_lock: Path | None) -> dict[s
         name: adoption_status(root, directory, Path("/proc"), name, now=now)
         for name in ENGINES
     }
+    integrity = inspect_positions(root / "state", now=now)
+    research = research_diagnostics(root, Path("/proc"), research_lock, config_issue=config_issue)
     result = build_report(
         mode=mode, exchange=exchange, local=local,
-        orphaned_clear=orphan_free(root / "state"), adoption=adoption,
-        research=research_observation(root, Path("/proc"), research_lock),
+        orphaned_clear=integrity["orphaned_clear"], adoption=adoption,
+        research=research["status"],
     )
+    result.update(position_integrity=integrity, research_diagnostics=research)
     result.update(started_at=started.isoformat(), checked_at=datetime.now(UTC).isoformat())
     return result
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("preflight",))
+    parser.add_argument("command", choices=("preflight", "inspect"))
     parser.add_argument("--research-lock", type=Path)
+    parser.add_argument("--config-issue", choices=CONFIG_ISSUES)
     args = parser.parse_args()
     try:
-        result = preflight(ROOT, GATE_DIR, args.research_lock)
+        if args.command == "inspect":
+            result = {
+                "position_integrity": inspect_positions(ROOT / "state"),
+                "research_diagnostics": research_diagnostics(
+                    ROOT, Path("/proc"), args.research_lock, config_issue=args.config_issue,
+                ),
+                "readiness": "BLOCKED", "restart_authorized": False,
+            }
+        else:
+            result = preflight(ROOT, GATE_DIR, args.research_lock, config_issue=args.config_issue)
     except (OSError, ValueError, RuntimeError, TypeError, RecursionError, NotImplementedError):
         result = {
             "readiness": "BLOCKED", "restart_authorized": False,
