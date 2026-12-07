@@ -7,9 +7,11 @@ import signal
 from pathlib import Path
 from threading import Event
 
-from app.auto_trading.maintenance import ROOT
+from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT
 from app.research.admission import DEFERRED, RESEARCH_GATE_DIR, ResearchAdmission
-from app.research.cross_environment import CONFIRM, RUNNER, STATE, dependency_check, startup_blockers
+from app.research.cross_environment import (
+    CONFIRM, RUNNER, STATE, dependency_check, legacy_lock_absent, startup_blockers,
+)
 from app.research.daily_scheduler import DailyResearchScheduler, DailySchedulerConfig
 
 
@@ -36,7 +38,8 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Evaluate the schedule once and exit. Useful for smoke tests.",
     )
-    parser.add_argument('--bootstrap-confirm', default='', help='Explicit offline research bootstrap confirmation.')
+    parser.add_argument("--bootstrap-confirm", default="", help="Explicit offline research bootstrap confirmation.")
+    parser.add_argument("--bootstrap-research-lock", type=Path)
     return parser.parse_args()
 
 
@@ -75,7 +78,7 @@ def main() -> int:
     if blockers:
         logging.error('Research scheduler startup blocked: %s', ','.join(blockers))
         return DEFERRED
-    if bootstrap and not dependency_check()['imports_ok']:
+    if bootstrap and not dependency_check()["imports_ok"]:
         logging.error('Research bootstrap interpreter imports failed')
         return DEFERRED
     with gate.scheduler_lease() as acquired:
@@ -86,9 +89,30 @@ def main() -> int:
         if blockers:
             logging.error('Research scheduler startup blocked: %s', ','.join(blockers))
             return DEFERRED
-        if bootstrap and gate.report()['managed_admission_quiesced'] is not True:
-            logging.error('Research bootstrap requires DRAIN and idle managed job')
-            return DEFERRED
+        if bootstrap:
+            try:
+                state_ok = (
+                    state.is_file()
+                    and scheduler.load_state(state).get("schema_version") == scheduler.STATE_SCHEMA_VERSION
+                )
+                pending = ROOT / "state" / "maintenance" / HANDOFF_PENDING
+                try:
+                    pending.lstat()
+                except FileNotFoundError:
+                    pending_exists = False
+                else:
+                    pending_exists = True
+            except (OSError, ValueError, RuntimeError):
+                logging.error("Research bootstrap state unverified")
+                return DEFERRED
+            if (
+                gate.report()["managed_admission_quiesced"] is not True
+                or not legacy_lock_absent(args.bootstrap_research_lock)
+                or not state_ok or pending_exists
+            ):
+                logging.error("Research bootstrap requires DRAIN, clear legacy lock and verified state")
+                return DEFERRED
+            logging.info("Research bootstrap admitted in DRAIN; PID=%s; no automatic resume", os.getpid())
         if stop.is_set():
             return 0
         if args.once:
