@@ -2,11 +2,21 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import signal
 from pathlib import Path
 from threading import Event
 
+from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT
 from app.research.admission import DEFERRED, RESEARCH_GATE_DIR, ResearchAdmission
+from app.research.cross_environment import (
+    CONFIRM,
+    RUNNER,
+    STATE,
+    dependency_check,
+    legacy_lock_absent,
+    startup_blockers,
+)
 from app.research.daily_scheduler import DailyResearchScheduler, DailySchedulerConfig
 
 
@@ -33,6 +43,10 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Evaluate the schedule once and exit. Useful for smoke tests.",
     )
+    parser.add_argument(
+        "--bootstrap-confirm", default="", help="Explicit offline research bootstrap confirmation.",
+    )
+    parser.add_argument("--bootstrap-research-lock", type=Path)
     return parser.parse_args()
 
 
@@ -59,17 +73,68 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
-    with ResearchAdmission(RESEARCH_GATE_DIR).scheduler_lease() as acquired:
+    gate = ResearchAdmission(RESEARCH_GATE_DIR)
+    bootstrap = bool(args.bootstrap_confirm)
+    if bootstrap and (
+        args.bootstrap_confirm != CONFIRM or args.once
+        or runner.resolve() != ROOT / RUNNER or state.resolve() != ROOT / STATE
+    ):
+        logging.error('Research bootstrap confirmation or scope invalid')
+        return DEFERRED
+    blockers = startup_blockers(ROOT, os.getpid(), bootstrap=bootstrap)
+    if blockers:
+        logging.error('Research scheduler startup blocked: %s', ','.join(blockers))
+        return DEFERRED
+    if bootstrap and gate.report()["managed_admission_quiesced"] is not True:
+        logging.error("Research bootstrap requires existing DRAIN and idle managed job")
+        return DEFERRED
+    if bootstrap and not dependency_check()["imports_ok"]:
+        logging.error('Research bootstrap interpreter imports failed')
+        return DEFERRED
+    with gate.scheduler_lease() as acquired:
         if not acquired:
             logging.error("Research scheduler lease unavailable")
             return DEFERRED
+        blockers = startup_blockers(ROOT, os.getpid(), bootstrap=bootstrap)
+        if blockers:
+            logging.error('Research scheduler startup blocked: %s', ','.join(blockers))
+            return DEFERRED
+        if bootstrap:
+            try:
+                state_ok = (
+                    state.is_file()
+                    and scheduler.load_state(state).get("schema_version") == scheduler.STATE_SCHEMA_VERSION
+                )
+                pending = ROOT / "state" / "maintenance" / HANDOFF_PENDING
+                try:
+                    pending.lstat()
+                except FileNotFoundError:
+                    pending_exists = False
+                else:
+                    pending_exists = True
+            except (OSError, ValueError, RuntimeError):
+                logging.error("Research bootstrap state unverified")
+                return DEFERRED
+            if (
+                gate.report()["managed_admission_quiesced"] is not True
+                or not legacy_lock_absent(args.bootstrap_research_lock)
+                or not state_ok or pending_exists
+            ):
+                logging.error("Research bootstrap requires DRAIN, clear legacy lock and verified state")
+                return DEFERRED
+            logging.info("Research bootstrap admitted in DRAIN; PID=%s; no automatic resume", os.getpid())
         if stop.is_set():
             return 0
+        def can_run() -> bool:
+            return gate.status() == "NORMAL"
+
         if args.once:
+            if not can_run():
+                return DEFERRED
             result = scheduler.run_once(runner=runner, state_path=state)
             print(result)
             return 0 if result in {"SUCCESS", "NOT_DUE"} else DEFERRED if result == "DEFERRED" else 1
-        scheduler.run_forever(runner=runner, state_path=state, stop=stop)
+        scheduler.run_forever(runner=runner, state_path=state, stop=stop, can_run=can_run)
     return 0
 
 

@@ -17,6 +17,7 @@ from app.auto_trading.runtime_adoption import ENGINES, adoption_status, native_i
 from app.integrations.hermes3d.runtime_operations import MAINTENANCE_COUNT_KEYS
 from app.notifications.cutover import bounded_read
 from app.research.admission import ResearchAdmission
+from app.research.cross_environment import scan as research_process_scan
 
 SCHEDULER = "scripts/run_phase562_termux_scheduler.py"
 
@@ -172,6 +173,7 @@ def preflight(
         research_admission=ResearchAdmission(root / "state" / "research-maintenance").report(),
         legacy_handoff=handoff_observation(root, Path("/proc")),
         spot_inventory_review=inventory,
+        research_processes=research_process_scan(root),
     )
     result.update(started_at=started.isoformat(), checked_at=datetime.now(UTC).isoformat())
     return result
@@ -192,6 +194,7 @@ def main() -> int:
                 ),
                 "research_admission": ResearchAdmission(ROOT / "state" / "research-maintenance").report(),
                 "legacy_handoff": handoff_observation(ROOT, Path("/proc")),
+                "research_processes": research_process_scan(ROOT),
                 "readiness": "BLOCKED", "restart_authorized": False,
             }
         else:
