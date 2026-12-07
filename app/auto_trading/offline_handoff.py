@@ -47,6 +47,7 @@ from app.integrations.hermes3d.runtime_operations import (
 )
 from app.notifications.cutover import bounded_read
 from app.research.admission import LEASE, ResearchAdmission
+from app.research.cross_environment import scan as research_process_scan
 
 CAPTURE = "offline-capture.json"
 PENDING = HANDOFF_PENDING
@@ -265,7 +266,15 @@ def visible_conflicts(root: Path, allowed_pids: set[int] | None = None) -> list[
                 found.append("VISIBLE_WRITER_PROCESS:" + directory.name)
     except OSError:
         return ["PROC_SCAN_UNAVAILABLE"]
-    return sorted(found)
+    research = research_process_scan(root)
+    if not research["scan_available"]:
+        return ["PROC_SCAN_UNAVAILABLE"]
+    pids = {row["pid"] for row in research["schedulers"]} | set(research["visible_job_pids"])
+    found.extend(
+        "VISIBLE_WRITER_PROCESS:" + str(pid)
+        for pid in pids if pid != os.getpid() and pid not in (allowed_pids or set())
+    )
+    return sorted(set(found))
 
 
 def lock_absent(path: Path | None) -> bool:
