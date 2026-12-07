@@ -18,6 +18,7 @@ from app.integrations.hermes3d.runtime_operations import MAINTENANCE_COUNT_KEYS
 from app.notifications.cutover import bounded_read
 from app.research.admission import ResearchAdmission
 from app.research.cross_environment import scan as research_process_scan
+from app.research.ownership import owner_report
 
 SCHEDULER = "scripts/run_phase562_termux_scheduler.py"
 
@@ -174,6 +175,7 @@ def preflight(
         legacy_handoff=handoff_observation(root, Path("/proc")),
         spot_inventory_review=inventory,
         research_processes=research_process_scan(root),
+        research_ownership=owner_report(MaintenanceGate(root / "state/research-maintenance"), root),
     )
     result.update(started_at=started.isoformat(), checked_at=datetime.now(UTC).isoformat())
     return result
@@ -195,6 +197,7 @@ def main() -> int:
                 "research_admission": ResearchAdmission(ROOT / "state" / "research-maintenance").report(),
                 "legacy_handoff": handoff_observation(ROOT, Path("/proc")),
                 "research_processes": research_process_scan(ROOT),
+                "research_ownership": owner_report(MaintenanceGate(ROOT / "state/research-maintenance"), ROOT),
                 "readiness": "BLOCKED", "restart_authorized": False,
             }
         else:
