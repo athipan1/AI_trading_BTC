@@ -19,7 +19,8 @@ from app.research.cross_environment import (
     startup_blockers,
 )
 from app.research.daily_scheduler import DailyResearchScheduler, DailySchedulerConfig
-from app.research.ownership import OWNER_FD, policy, publish_heartbeat, scheduler_allowed
+from app.research.ownership import OWNER_FD, policy, publish_heartbeat, retirement_phase, scheduler_allowed
+from app.research.retirement import bootstrap_scope_allowed
 
 
 def parse_args() -> argparse.Namespace:
@@ -130,6 +131,11 @@ def main() -> int:
             logging.info("Research bootstrap admitted in DRAIN; PID=%s; no automatic resume", os.getpid())
         if stop.is_set():
             return 0
+        if retirement_phase(gate) != "NONE" and not bootstrap_scope_allowed(
+            gate, ROOT, args.bootstrap_research_lock,
+        ):
+            logging.error("Research retirement bootstrap scope or baseline unverified")
+            return DEFERRED
         managed = policy(gate) == "PROOT_ONLY"
         if managed:
             try:
@@ -143,7 +149,7 @@ def main() -> int:
                 if policy(gate) != "PROOT_ONLY" or startup_blockers(ROOT, os.getpid()):
                     return False
                 publish_heartbeat(gate, owner_fd)
-            return gate.status() == "NORMAL"
+            return retirement_phase(gate) in ("NONE", "ACCEPTED") and gate.status() == "NORMAL"
 
         def execute_owned(command: list[str]) -> int:
             env = {**os.environ, OWNER_FD: str(owner_fd)}
