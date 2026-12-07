@@ -4,6 +4,7 @@ import argparse
 import logging
 import os
 import signal
+import subprocess
 from pathlib import Path
 from threading import Event
 
@@ -18,6 +19,7 @@ from app.research.cross_environment import (
     startup_blockers,
 )
 from app.research.daily_scheduler import DailyResearchScheduler, DailySchedulerConfig
+from app.research.ownership import OWNER_FD, policy, publish_heartbeat, scheduler_allowed
 
 
 def parse_args() -> argparse.Namespace:
@@ -81,6 +83,9 @@ def main() -> int:
     ):
         logging.error('Research bootstrap confirmation or scope invalid')
         return DEFERRED
+    if not scheduler_allowed(gate, bootstrap=bootstrap):
+        logging.error("Research scheduler ownership denied")
+        return DEFERRED
     blockers = startup_blockers(ROOT, os.getpid(), bootstrap=bootstrap)
     if blockers:
         logging.error('Research scheduler startup blocked: %s', ','.join(blockers))
@@ -91,8 +96,8 @@ def main() -> int:
     if bootstrap and not dependency_check()["imports_ok"]:
         logging.error('Research bootstrap interpreter imports failed')
         return DEFERRED
-    with gate.scheduler_lease() as acquired:
-        if not acquired:
+    with gate.scheduler_descriptor(bootstrap=bootstrap) as owner_fd:
+        if owner_fd is None:
             logging.error("Research scheduler lease unavailable")
             return DEFERRED
         blockers = startup_blockers(ROOT, os.getpid(), bootstrap=bootstrap)
@@ -125,8 +130,25 @@ def main() -> int:
             logging.info("Research bootstrap admitted in DRAIN; PID=%s; no automatic resume", os.getpid())
         if stop.is_set():
             return 0
+        managed = policy(gate) == "PROOT_ONLY"
+        if managed:
+            try:
+                publish_heartbeat(gate, owner_fd)
+            except (OSError, ValueError, NotImplementedError):
+                logging.error("Research owner heartbeat unavailable")
+                return DEFERRED
+
         def can_run() -> bool:
+            if managed:
+                if policy(gate) != "PROOT_ONLY" or startup_blockers(ROOT, os.getpid()):
+                    return False
+                publish_heartbeat(gate, owner_fd)
             return gate.status() == "NORMAL"
+
+        def execute_owned(command: list[str]) -> int:
+            env = {**os.environ, OWNER_FD: str(owner_fd)}
+            result = subprocess.run(command, env=env, pass_fds=(owner_fd,), check=False)
+            return result.returncode
 
         if args.once:
             if not can_run():
@@ -134,7 +156,10 @@ def main() -> int:
             result = scheduler.run_once(runner=runner, state_path=state)
             print(result)
             return 0 if result in {"SUCCESS", "NOT_DUE"} else DEFERRED if result == "DEFERRED" else 1
-        scheduler.run_forever(runner=runner, state_path=state, stop=stop, can_run=can_run)
+        scheduler.run_forever(
+            runner=runner, state_path=state, stop=stop, can_run=can_run,
+            executor=execute_owned if managed else None,
+        )
     return 0
 
 
