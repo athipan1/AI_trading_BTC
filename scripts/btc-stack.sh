@@ -195,6 +195,15 @@ start_native() {
 }
 
 termux_start_research_scheduler() {
+  local ownership_code=0
+  (cd "$REPO_ROOT" && python -m app.research.ownership native-policy) || ownership_code=$?
+  if [[ "$ownership_code" == 10 ]]; then
+    echo "phase562-scheduler: PRoot owner selected; native start suppressed"
+    return 0
+  elif [[ "$ownership_code" != 0 ]]; then
+    echo "phase562-scheduler: ownership unverified; native start suppressed" >&2
+    return 0
+  fi
   if [[ ! -f "$PHASE562_CONFIG" ]]; then
     echo "phase562-scheduler: config missing at $PHASE562_CONFIG" >&2
     echo "Run scripts/install_phase562_daily_cron.sh once to create the Phase 5.6.2 runtime config." >&2
@@ -585,8 +594,13 @@ termux_stop() {
   termux_restricted_optional stop
   termux_agent_exporter stop
   mkdir -p "$PID_DIR"
-  local name pid_file pid
+  local name pid_file pid ownership_code=0
+  (cd "$REPO_ROOT" && python -m app.research.ownership native-policy) || ownership_code=$?
   for name in spot-auto futures-short spot-monitor hermes3d-sidecar trading-runtime phase562-scheduler; do
+    if [[ "$name" == phase562-scheduler && "$ownership_code" != 0 ]]; then
+      echo "phase562-scheduler: external or unverified owner; not stopped by native stack"
+      continue
+    fi
     pid_file="$PID_DIR/$name.pid"
     if [[ -f "$pid_file" ]]; then
       pid="$(cat "$pid_file" 2>/dev/null || true)"
@@ -600,9 +614,14 @@ termux_stop() {
 
 termux_status() {
   local name
+  local ownership_code=0
+  (cd "$REPO_ROOT" && python -m app.research.ownership native-policy) || ownership_code=$?
   echo "backend=termux"
   for name in spot-auto futures-short spot-monitor hermes3d-sidecar trading-runtime phase562-scheduler; do
-    if pid_alive "$name"; then
+    if [[ "$name" == phase562-scheduler && "$ownership_code" != 0 ]]; then
+      echo "$name: EXTERNAL_OR_UNVERIFIED_OWNER"
+      (cd "$REPO_ROOT" && python -m app.research.ownership status) || true
+    elif pid_alive "$name"; then
       echo "$name: RUNNING PID=$(cat "$PID_DIR/$name.pid")"
     else
       echo "$name: STOPPED"
