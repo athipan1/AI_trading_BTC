@@ -17,7 +17,14 @@ from pathlib import Path
 from typing import Any
 
 from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT, MaintenanceGate
-from app.research.ownership import inherited_owner, owner_report, policy, runner_allowed, scheduler_allowed
+from app.research.ownership import (
+    inherited_owner,
+    owner_report,
+    policy,
+    retirement_phase,
+    runner_allowed,
+    scheduler_allowed,
+)
 
 RESEARCH_GATE_DIR = ROOT / "state" / "research-maintenance"
 DEFERRED = 75
@@ -67,7 +74,9 @@ class ResearchAdmission(MaintenanceGate):
             fd = self._open_private(LEASE, os.O_RDWR)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                mode = policy(self)
+                phase, mode = retirement_phase(self), policy(self)
+                if phase not in ("NONE", "ACCEPTED") or (phase == "ACCEPTED" and mode != "PROOT_ONLY"):
+                    raise ValueError("research retirement pending acceptance")
                 if mode != "LEGACY" and (
                     mode != "PROOT_ONLY" or not owner_report(self, ROOT)["owner_observed"]
                 ):
@@ -156,11 +165,21 @@ class ResearchAdmission(MaintenanceGate):
         return result
 
 
+def configured_scope_allowed(gate: ResearchAdmission, root: Path) -> bool:
+    if retirement_phase(gate) == "ACCEPTED":
+        from app.research.retirement import runner_scope_matches
+
+        return runner_scope_matches(gate, root)
+    return retirement_phase(gate) == "NONE"
+
+
 def run_daily(gate: ResearchAdmission, root: Path) -> int:
     """Run the existing pipeline only after admission. No generic command dispatch."""
     with gate.admit() as fd:
         if fd is None:
             print("RESEARCH_DEFERRED: gate paused, busy or unavailable")
+            return DEFERRED
+        if not configured_scope_allowed(gate, root):
             return DEFERRED
         env = {**os.environ, "BTC_RESEARCH_LEASE_FD": str(fd)}
         descriptors = (fd,)
@@ -209,7 +228,9 @@ def main() -> int:
         if args.command == "run":
             return run_daily(gate, ROOT)
         if args.command == "check-lease":
-            return 0 if runner_allowed(gate) and check_inherited_lease(gate) else 1
+            return 0 if (
+                runner_allowed(gate) and configured_scope_allowed(gate, ROOT) and check_inherited_lease(gate)
+            ) else 1
         if args.command == "pause":
             gate.pause()
         elif args.command == "resume":

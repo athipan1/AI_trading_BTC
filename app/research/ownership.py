@@ -8,6 +8,8 @@ import json
 import os
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,8 @@ POLICY = "owner-policy.json"
 REQUIRED = "owner-required.json"
 CAPTURE = "owner-legacy-capture.json"
 CAPTURE_MAX_AGE = 86400
+RETIREMENT = "owner-retirement.json"
+RETIREMENT_REQUIRED = "owner-retirement-required.json"
 HEARTBEAT = "owner-heartbeat.json"
 OWNER_FD = "BTC_RESEARCH_OWNER_FD"
 INTERPRETER = "/root/ai-trading-research-venv/bin/python"
@@ -79,15 +83,38 @@ def policy(gate: MaintenanceGate) -> str:
     } and type(value.get("schema_version")) is int else "UNVERIFIED"
 
 
+def retirement_phase(gate: MaintenanceGate) -> str:
+    """A durable retirement latch fences new cooperative work until acceptance."""
+    try:
+        row = read_record(gate, RETIREMENT)
+    except FileNotFoundError:
+        try:
+            read_record(gate, RETIREMENT_REQUIRED)
+        except FileNotFoundError:
+            return "NONE"
+        except (OSError, ValueError, RecursionError):
+            return "UNVERIFIED"
+        return "UNVERIFIED"
+    except (OSError, ValueError, RecursionError):
+        return "UNVERIFIED"
+    phase = row.get("phase")
+    if type(row.get("schema_version")) is int and row["schema_version"] == 1 and phase in (
+        "PREPARED", "ACTIVATED", "ACCEPTED",
+    ):
+        return phase
+    return "UNVERIFIED"
+
+
 def selected_interpreter() -> bool:
     """Exact guest venv invocation, not a security boundary against the same UID."""
     return sys.executable == INTERPRETER and sys.prefix == PREFIX
 
 
 def scheduler_allowed(gate: MaintenanceGate, *, bootstrap: bool) -> bool:
-    mode = policy(gate)
-    return mode == "LEGACY" or (
-        mode == "PROOT_ONLY" and bootstrap and selected_interpreter()
+    mode, phase = policy(gate), retirement_phase(gate)
+    return (mode == "LEGACY" and phase == "NONE") or (
+        mode == "PROOT_ONLY" and phase in ("NONE", "ACTIVATED", "ACCEPTED")
+        and bootstrap and selected_interpreter()
     )
 
 
@@ -123,8 +150,10 @@ def inherited_owner(gate: MaintenanceGate) -> int | None:
 
 
 def runner_allowed(gate: MaintenanceGate) -> bool:
-    mode = policy(gate)
-    return mode == "LEGACY" or (mode == "PROOT_ONLY" and inherited_owner(gate) is not None)
+    mode, phase = policy(gate), retirement_phase(gate)
+    return (mode == "LEGACY" and phase == "NONE") or (
+        mode == "PROOT_ONLY" and phase in ("NONE", "ACCEPTED") and inherited_owner(gate) is not None
+    )
 
 
 def publish_heartbeat(gate: MaintenanceGate, fd: int) -> None:
@@ -173,7 +202,10 @@ def owner_report(gate: MaintenanceGate, root: Path) -> dict[str, Any]:
     from app.research.cross_environment import scan
 
     result = heartbeat_observation(gate, datetime.now(UTC))
-    result.update(owner_observed=False, all_research_writers_verified=False, restart_authorized=False)
+    result.update(
+        owner_observed=False, all_research_writers_verified=False, restart_authorized=False,
+        retirement_phase=retirement_phase(gate),
+    )
     if result["heartbeat"] != "FRESH":
         return result
     try:
@@ -235,7 +267,10 @@ def capture_legacy(gate: MaintenanceGate, root: Path) -> dict[str, Any]:
     from app.research.cross_environment import scan
 
     with gate._lock():
-        if gate._read_mode() != "DRAIN" or policy(gate) != "LEGACY" or not no_pending_handoff(gate):
+        if (
+            gate._read_mode() != "DRAIN" or policy(gate) != "LEGACY" or not no_pending_handoff(gate)
+            or retirement_phase(gate) != "NONE"
+        ):
             raise ValueError("existing DRAIN and unconfigured ownership required")
         observed = scan(root)
         candidates = observed["schedulers"]
@@ -289,34 +324,52 @@ def pid_absent(pid: int) -> bool:
     return False
 
 
-def select_proot(gate: MaintenanceGate, root: Path, legacy_lock: Path | None) -> None:
-    """Commit policy only in an explicitly attested independent offline boundary."""
+@contextmanager
+def selection_boundary(
+    gate: MaintenanceGate, root: Path, legacy_lock: Path | None, *,
+    expected_policy: str = "LEGACY", refs: list[dict[str, Any]] | None = None,
+) -> Iterator[None]:
+    """Reuse the existing offline checks and locks for staged retirement."""
     from app.research.cross_environment import legacy_lock_absent, scan, tracked_conflict
 
     with gate._lock():
-        if policy(gate) != "LEGACY" or gate._read_mode() != "DRAIN" or not no_pending_handoff(gate):
-            raise ValueError("existing DRAIN and unconfigured ownership required")
+        if policy(gate) != expected_policy or gate._read_mode() != "DRAIN" or not no_pending_handoff(gate):
+            raise ValueError("existing DRAIN and expected ownership required")
         job = gate._open_private("job.lock", os.O_RDWR)
         try:
             fcntl.flock(job, fcntl.LOCK_EX | fcntl.LOCK_NB)
             scheduler = gate._open_private("scheduler.lock", os.O_RDWR | os.O_CREAT)
             try:
                 fcntl.flock(scheduler, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                refs = captured_refs(gate)
+                references = captured_refs(gate) if refs is None else refs
                 observed = scan(root)
                 if (
-                    not all(pid_absent(row["pid"]) for row in refs)
+                    not references or not all(valid_reference(row) for row in references)
+                    or not all(pid_absent(row["pid"]) for row in references)
                     or not observed["scan_available"] or observed["schedulers"]
                     or observed["visible_job_pids"]
                     or tracked_conflict(root, os.getpid()) or not legacy_lock_absent(legacy_lock)
                 ):
                     raise ValueError("offline research boundary unverified")
-                write_record(gate, REQUIRED, {"schema_version": 1})
-                write_record(gate, POLICY, {"schema_version": 1, "owner": "PROOT_ONLY"})
+                yield
             finally:
                 os.close(scheduler)
         finally:
             os.close(job)
+
+
+def commit_proot(gate: MaintenanceGate) -> None:
+    """Caller holds the selection boundary."""
+    write_record(gate, REQUIRED, {"schema_version": 1})
+    write_record(gate, POLICY, {"schema_version": 1, "owner": "PROOT_ONLY"})
+
+
+def select_proot(gate: MaintenanceGate, root: Path, legacy_lock: Path | None) -> None:
+    """Compatibility path for an independently verified offline boundary."""
+    with selection_boundary(gate, root, legacy_lock):
+        if retirement_phase(gate) != "NONE":
+            raise ValueError("use the staged retirement transaction")
+        commit_proot(gate)
 
 
 def main() -> int:
@@ -327,7 +380,10 @@ def main() -> int:
     args = parser.parse_args()
     gate = MaintenanceGate(ROOT / "state/research-maintenance")
     if args.command == "native-policy":
-        return {"LEGACY": 0, "PROOT_ONLY": 10, "UNVERIFIED": 1}[policy(gate)]
+        phase, mode = retirement_phase(gate), policy(gate)
+        if phase not in ("NONE", "ACCEPTED") or (phase == "ACCEPTED" and mode != "PROOT_ONLY"):
+            return 1
+        return {"LEGACY": 0, "PROOT_ONLY": 10, "UNVERIFIED": 1}[mode]
     try:
         if args.command == "capture-legacy":
             print(json.dumps(capture_legacy(gate, ROOT), sort_keys=True))
