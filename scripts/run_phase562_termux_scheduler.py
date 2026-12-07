@@ -38,7 +38,9 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Evaluate the schedule once and exit. Useful for smoke tests.",
     )
-    parser.add_argument("--bootstrap-confirm", default="", help="Explicit offline research bootstrap confirmation.")
+    parser.add_argument(
+        "--bootstrap-confirm", default="", help="Explicit offline research bootstrap confirmation.",
+    )
     parser.add_argument("--bootstrap-research-lock", type=Path)
     return parser.parse_args()
 
