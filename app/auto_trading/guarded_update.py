@@ -15,6 +15,7 @@ from app.auto_trading.maintenance import GATE_DIR, ROOT, MaintenanceGate, local_
 from app.auto_trading.runtime_adoption import ENGINES, adoption_status, native_identity
 from app.integrations.hermes3d.runtime_operations import MAINTENANCE_COUNT_KEYS
 from app.notifications.cutover import bounded_read
+from app.research.admission import ResearchAdmission
 
 SCHEDULER = "scripts/run_phase562_termux_scheduler.py"
 
@@ -163,7 +164,10 @@ def preflight(
         orphaned_clear=integrity["orphaned_clear"], adoption=adoption,
         research=research["status"],
     )
-    result.update(position_integrity=integrity, research_diagnostics=research)
+    result.update(
+        position_integrity=integrity, research_diagnostics=research,
+        research_admission=ResearchAdmission(root / "state" / "research-maintenance").report(),
+    )
     result.update(started_at=started.isoformat(), checked_at=datetime.now(UTC).isoformat())
     return result
 
@@ -181,6 +185,7 @@ def main() -> int:
                 "research_diagnostics": research_diagnostics(
                     ROOT, Path("/proc"), args.research_lock, config_issue=args.config_issue,
                 ),
+                "research_admission": ResearchAdmission(ROOT / "state" / "research-maintenance").report(),
                 "readiness": "BLOCKED", "restart_authorized": False,
             }
         else:
