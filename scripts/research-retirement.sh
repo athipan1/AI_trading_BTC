@@ -40,6 +40,9 @@ if [[ "$ACTION" == bootstrap ]]; then
     echo "Selected guest interpreter required" >&2
     exit 1
   fi
+  "$PYTHON_BIN" -m app.research.retirement bootstrap-check \
+    --research-dir "$RESEARCH_DIR" --research-lock "$LOCK_DIR" \
+    --pipeline-python "$PYTHON_BIN"
   exec "$PYTHON_BIN" scripts/run_phase562_termux_scheduler.py \
     --bootstrap-confirm LEGACY_RESEARCH_OFFLINE_CONFIRMED \
     --bootstrap-research-lock "$LOCK_DIR"
