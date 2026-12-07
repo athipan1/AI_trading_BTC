@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib
 import json
 import os
@@ -10,8 +11,6 @@ import stat
 import time
 from pathlib import Path
 from typing import Any
-
-import fcntl
 
 from app.auto_trading.maintenance import ROOT
 from app.notifications.cutover import bounded_read, native_python, process_start
@@ -90,6 +89,32 @@ def scheduler_scope(root: Path, cwd: Path, args: list[bytes]) -> dict[str, str]:
     return result
 
 
+def invocation_tail(args: list[bytes]) -> list[bytes] | None:
+    """A mere mention in a shell command remains a candidate, not an observed invocation."""
+    for i in range(1, min(3, len(args))):
+        if not token_matches(args[i], SCRIPT):
+            continue
+        interpreter = os.path.basename(args[i - 1])
+        if interpreter in (b"python", b"python3") or interpreter.startswith(b"python3."):
+            return args[i + 1:]
+    return None
+
+
+def legacy_lock_absent(path: Path | None) -> bool:
+    if path is None or not path.is_absolute():
+        return False
+    try:
+        if path.parent.resolve(strict=True) != path.parent or not path.parent.is_dir():
+            return False
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return path.parent.is_dir()
+        return False
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def scan(root: Path, proc: Path = Path("/proc")) -> dict[str, Any]:
     """Report known candidates and visible child relationships, never global absence."""
     schedulers: list[dict[str, Any]] = []
@@ -119,17 +144,21 @@ def scan(root: Path, proc: Path = Path("/proc")) -> dict[str, Any]:
             row: dict[str, Any] = {
                 "pid": pid, "start": start, "ppid": parent, "environment": "OTHER_OR_UNVERIFIED",
                 "checkout": "UNVERIFIED", "runner": "UNVERIFIED", "state": "UNVERIFIED",
+                "invocation_observed": False,
             }
             try:
                 exe = os.fsencode((directory / "exe").readlink())
                 cwd = (directory / "cwd").resolve(strict=True)
-                row["environment"] = environment(exe, args)
-                row.update(scheduler_scope(root, cwd, args))
+                tail = invocation_tail(args)
+                if tail is not None:
+                    row["invocation_observed"] = True
+                    row["environment"] = environment(exe, args)
+                    row.update(scheduler_scope(root, cwd, tail))
                 if process_fields(directory) != (start, parent):
                     raise ValueError("identity changed")
             except (OSError, ValueError, RuntimeError):
                 row.update(environment="OTHER_OR_UNVERIFIED", checkout="UNVERIFIED",
-                           runner="UNVERIFIED", state="UNVERIFIED")
+                           runner="UNVERIFIED", state="UNVERIFIED", invocation_observed=False)
             schedulers.append(row)
         elif any(token_matches(arg, script) for arg in args for script in RESEARCH_SCRIPTS) or (
             b"app.research.admission" in args and b"run" in args
@@ -137,6 +166,12 @@ def scan(root: Path, proc: Path = Path("/proc")) -> dict[str, Any]:
             jobs.append(pid)
     for row in schedulers:
         row["visible_children"] = sorted(pid for pid, parent in parents.items() if parent == row["pid"])
+        lineage = []
+        parent = row["ppid"]
+        while parent > 0 and parent not in lineage and len(lineage) < 5:
+            lineage.append(parent)
+            parent = parents.get(parent, 0)
+        row["visible_ancestor_pids"] = lineage
     try:
         raw = bounded_read(root / "runtime/pids/phase562-scheduler.pid", 32).strip()
         tracked = int(raw) if raw.isdigit() and 1 < int(raw) <= 2**31 - 1 else None
