@@ -10,7 +10,12 @@ from threading import Event
 from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT
 from app.research.admission import DEFERRED, RESEARCH_GATE_DIR, ResearchAdmission
 from app.research.cross_environment import (
-    CONFIRM, RUNNER, STATE, dependency_check, legacy_lock_absent, startup_blockers,
+    CONFIRM,
+    RUNNER,
+    STATE,
+    dependency_check,
+    legacy_lock_absent,
+    startup_blockers,
 )
 from app.research.daily_scheduler import DailyResearchScheduler, DailySchedulerConfig
 
@@ -80,6 +85,9 @@ def main() -> int:
     if blockers:
         logging.error('Research scheduler startup blocked: %s', ','.join(blockers))
         return DEFERRED
+    if bootstrap and gate.report()["managed_admission_quiesced"] is not True:
+        logging.error("Research bootstrap requires existing DRAIN and idle managed job")
+        return DEFERRED
     if bootstrap and not dependency_check()["imports_ok"]:
         logging.error('Research bootstrap interpreter imports failed')
         return DEFERRED
@@ -117,11 +125,16 @@ def main() -> int:
             logging.info("Research bootstrap admitted in DRAIN; PID=%s; no automatic resume", os.getpid())
         if stop.is_set():
             return 0
+        def can_run() -> bool:
+            return gate.status() == "NORMAL"
+
         if args.once:
+            if not can_run():
+                return DEFERRED
             result = scheduler.run_once(runner=runner, state_path=state)
             print(result)
             return 0 if result in {"SUCCESS", "NOT_DUE"} else DEFERRED if result == "DEFERRED" else 1
-        scheduler.run_forever(runner=runner, state_path=state, stop=stop)
+        scheduler.run_forever(runner=runner, state_path=state, stop=stop, can_run=can_run)
     return 0
 
 
