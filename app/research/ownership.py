@@ -380,9 +380,10 @@ def main() -> int:
     args = parser.parse_args()
     gate = MaintenanceGate(ROOT / "state/research-maintenance")
     if args.command == "native-policy":
-        if retirement_phase(gate) not in ("NONE", "ACCEPTED"):
+        phase, mode = retirement_phase(gate), policy(gate)
+        if phase not in ("NONE", "ACCEPTED") or (phase == "ACCEPTED" and mode != "PROOT_ONLY"):
             return 1
-        return {"LEGACY": 0, "PROOT_ONLY": 10, "UNVERIFIED": 1}[policy(gate)]
+        return {"LEGACY": 0, "PROOT_ONLY": 10, "UNVERIFIED": 1}[mode]
     try:
         if args.command == "capture-legacy":
             print(json.dumps(capture_legacy(gate, ROOT), sort_keys=True))
