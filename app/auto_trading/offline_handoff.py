@@ -216,7 +216,7 @@ def visible_conflicts(root: Path) -> list[str]:
             if not directory.name.isdigit() or int(directory.name) == os.getpid():
                 continue
             try:
-                args = bounded_read(directory / "cmdline", 65536).split(b"\\0")
+                args = bounded_read(directory / "cmdline", 65536).split(b"\0")
             except (OSError, ValueError):
                 continue
             if tokens.intersection(args) or (b"app.research.admission" in args and b"run" in args):
@@ -409,7 +409,9 @@ def execute(
                     )
                     if not acquired:
                         raise Blocked("MARKET_WRITER_BUSY_OR_UNAVAILABLE")
-                reasons = fresh_flat(root, accepted_free) + offline_blockers(root, refs) + visible_conflicts(root)
+                reasons = (
+                    fresh_flat(root, accepted_free) + offline_blockers(root, refs) + visible_conflicts(root)
+                )
                 if reasons:
                     return {"status": "BLOCKED", "blockers": reasons, "launched": {}}
                 if not lock_absent(research_lock):
