@@ -92,8 +92,11 @@ def save_guest_scope(
     with gate._lock():
         if gate._read_mode() != "DRAIN" or not owner.no_pending_handoff(gate):
             raise Blocked("RESEARCH_DRAIN_REQUIRED")
-        if owner.retirement_phase(gate) not in ("NONE", "PREPARED", "ACTIVATED"):
+        phase = owner.retirement_phase(gate)
+        if phase not in ("NONE", "PREPARED", "ACTIVATED"):
             raise Blocked("GUEST_SCOPE_STAGE_UNSUPPORTED")
+        if phase != "NONE" and record(gate)["scope"] != scope:
+            raise Blocked("GUEST_SCOPE_CHANGED")
         owner.write_record(gate, GUEST_SCOPE, {
             "schema_version": 1, "boot_id": owner.boot_identity(),
             "at": datetime.now(UTC).isoformat(), "scope": scope,
@@ -194,7 +197,8 @@ def snapshot(root: Path, research: Path) -> tuple[dict[str, str | None], dict[st
     if not legacy_lock_absent(state_path.with_suffix(state_path.suffix + ".tmp")):
         raise Blocked("SCHEDULER_TEMP_STATE_PRESENT")
     digest, state = fingerprint(state_path, scheduler=True)
-    assert state is not None
+    if state is None:
+        raise Blocked("SCHEDULER_STATE_UNVERIFIED")
     result = {"scheduler": digest}
     for name in (*REQUIRED_FILES, *OPTIONAL_FILES):
         result[name], _ = fingerprint(research / name, optional=name in OPTIONAL_FILES)
@@ -340,7 +344,7 @@ def retire_native(gate: ResearchAdmission, root: Path, research: Path, lock: Pat
             raise Blocked("NATIVE_TARGET_AMBIGUOUS")
         target = native[0]
         expected = next(ref for ref in row["references"] if ref["pid"] == target["pid"])
-        if expected["environment"] != "NATIVE_TERMUX":
+        if expected["environment"] != "NATIVE_TERMUX" or target.get("tracked_pid_match") is not True:
             raise Blocked("NATIVE_TARGET_CHANGED")
         fd = os.pidfd_open(target["pid"], 0)
         try:
@@ -405,6 +409,8 @@ def activate(gate: ResearchAdmission, root: Path, research: Path, lock: Path) ->
         if idle_candidates(root, row["references"], allow_absent=True):
             raise Blocked("LEGACY_SCHEDULER_STILL_VISIBLE")
         verify_baseline(row, root, research, lock)
+        if idle_candidates(root, row["references"], allow_absent=True) or tracked_conflict(root, os.getpid()):
+            raise Blocked("LEGACY_SCOPE_CHANGED")
         if mode == "LEGACY":
             owner.commit_proot(gate)
         write_phase(gate, row, "ACTIVATED")
@@ -476,9 +482,11 @@ def status(gate: ResearchAdmission, root: Path) -> dict[str, Any]:
     result = owner.owner_report(gate, root)
     try:
         row = record(gate)
+        same_boot = row.get("boot_id") == owner.boot_identity()
+        result["capture_same_boot"] = same_boot
         result["legacy_pids"] = [
             {"pid": ref["pid"], "environment": ref["environment"],
-             "absent_observed": owner.pid_absent(ref["pid"])}
+             "absent_observed": owner.pid_absent(ref["pid"]) if same_boot else None}
             for ref in row["references"]
         ]
         result["baseline_recorded"] = True
@@ -489,7 +497,9 @@ def status(gate: ResearchAdmission, root: Path) -> dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("scope", "guest-scope", "status", "review", "bootstrap-check", *CONFIRMATIONS))
+    parser.add_argument(
+        "command", choices=("scope", "guest-scope", "status", "review", "bootstrap-check", *CONFIRMATIONS),
+    )
     parser.add_argument("--research-dir", type=Path)
     parser.add_argument("--research-lock", type=Path)
     parser.add_argument("--pipeline-python", default="")
