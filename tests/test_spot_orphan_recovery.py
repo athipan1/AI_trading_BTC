@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from app.auto_trading.historical_orphan_integrity import quarantine_issues
+from app.auto_trading.historical_orphan_integrity import inspect_positions, quarantine_issues
+from app.auto_trading.maintenance import POSITION_FILES
 from app.auto_trading.state_store import AutoTradeStateStore
 from app.monitoring.binance_fill_reconciler import PositionFillReconciler
 from app.monitoring.position_store import PositionStore
@@ -455,3 +456,32 @@ def test_historical_integrity_rejects_inconsistent_audit(
     before = store.path.read_bytes()
     assert expected in quarantine_issues(row, now=datetime.now(UTC))
     assert store.path.read_bytes() == before
+
+
+def test_historical_integrity_counts_and_blocks_only_unverified_orphans(tmp_path: Path) -> None:
+    service, store, _ = ema_service(tmp_path)
+    row = service.quarantine(
+        order_id="9324710", reason="historical audit", operator_confirmed_discontinuity=True,
+    )
+    spot = PositionStore(tmp_path / POSITION_FILES[0])
+    futures = PositionStore(tmp_path / POSITION_FILES[1])
+    spot.save([row])
+    futures.save([])
+    before = spot.path.read_bytes()
+    report = inspect_positions(tmp_path)
+    assert report["orphaned_clear"] is True
+    assert report["stores"][POSITION_FILES[0]]["historical_quarantined"] == 1
+    assert report["stores"][POSITION_FILES[0]]["unverified_orphans"] == 0
+    assert "9324710" not in str(report)
+    assert spot.path.read_bytes() == before
+    futures.save([row])
+    assert not inspect_positions(tmp_path)["orphaned_clear"]
+    futures.save([])
+    spot.save([row, row])
+    report = inspect_positions(tmp_path)
+    assert report["orphaned_clear"] is False
+    assert report["stores"][POSITION_FILES[0]]["reason_counts"]["DUPLICATE_ORDER_ID"] == 2
+    spot.save([row, {"status": "OTHER"}])
+    assert not inspect_positions(tmp_path)["orphaned_clear"]
+    spot.path.unlink()
+    assert not inspect_positions(tmp_path)["orphaned_clear"]
