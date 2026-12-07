@@ -35,7 +35,7 @@ from app.auto_trading.legacy_handoff import (
     inventory_review,
     validation_store_observation,
 )
-from app.auto_trading.maintenance import ROOT, MaintenanceGate, local_state
+from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT, MaintenanceGate, local_state
 from app.auto_trading.runtime_adoption import ENGINES, adoption_status
 from app.auto_trading.writer_lease import writer_lease
 from app.config import Settings
@@ -49,13 +49,14 @@ from app.notifications.cutover import bounded_read
 from app.research.admission import LEASE, ResearchAdmission
 
 CAPTURE = "offline-capture.json"
-PENDING = "handoff.pending"
+PENDING = HANDOFF_PENDING
 RECEIPT = "handoff-receipt.json"
 CONFIRM = "OFFLINE_TESTNET_WRITERS_CONFIRMED"
 COMMANDS = {
     "spot-auto": ("scripts/run_binance_testnet_auto.py", "--watch", "--confirm", "BINANCE_TESTNET_AUTO"),
     "futures-short": (
-        "scripts/run_binance_futures_testnet_short.py", "--watch", "--confirm", "BINANCE_FUTURES_TESTNET_SHORT",
+        "scripts/run_binance_futures_testnet_short.py", "--watch", "--confirm",
+        "BINANCE_FUTURES_TESTNET_SHORT",
     ),
     "spot-monitor": ("scripts/monitor_binance_testnet_positions.py", "--watch"),
 }
@@ -182,6 +183,9 @@ def offline_blockers(root: Path, refs: dict[str, Any]) -> list[str]:
         pid = refs[name]["pid"]
         path = root / "runtime/pids" / (name + ".pid")
         try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+                raise ValueError("unsafe pid file")
             raw = bounded_read(path, 32).strip()
             if raw != str(pid).encode("ascii"):
                 reasons.append("PID_FILE_CHANGED:" + name)
@@ -192,6 +196,34 @@ def offline_blockers(root: Path, refs: dict[str, Any]) -> list[str]:
         if not pid_absent(pid):
             reasons.append("PID_NOT_PROVEN_ABSENT:" + name)
     return reasons
+
+
+def visible_conflicts(root: Path) -> list[str]:
+    """Positive-only discovery; Android proc visibility cannot prove global absence."""
+    scripts = {
+        *(value[0] for value in COMMANDS.values()),
+        "scripts/run_phase562_termux_scheduler.py", "scripts/run_phase562_daily.sh",
+        "scripts/run_phase562_daily_pipeline.sh", "scripts/run_binance_testnet_order.py",
+        "scripts/manage_spot_testnet_protection.py", "scripts/reconcile_spot_testnet_protection.py",
+        "scripts/quarantine_spot_testnet_orphan.py",
+    }
+    tokens = {os.fsencode(value) for value in scripts} | {
+        os.fsencode(root / value) for value in scripts
+    } | {b"app.api.main:app"}
+    found = []
+    try:
+        for directory in Path("/proc").iterdir():
+            if not directory.name.isdigit() or int(directory.name) == os.getpid():
+                continue
+            try:
+                args = bounded_read(directory / "cmdline", 65536).split(b"\\0")
+            except (OSError, ValueError):
+                continue
+            if tokens.intersection(args) or (b"app.research.admission" in args and b"run" in args):
+                found.append("VISIBLE_WRITER_PROCESS:" + directory.name)
+    except OSError:
+        return ["PROC_SCAN_UNAVAILABLE"]
+    return sorted(found)
 
 
 def lock_absent(path: Path | None) -> bool:
@@ -302,7 +334,8 @@ def launch(root: Path, name: str) -> int:
         if directory.resolve(strict=True) != directory:
             raise Blocked("RUNTIME_PATH_UNSAFE")
     path = pid_dir / (name + ".pid")
-    log_fd = os.open(log_dir / (name + ".log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+    log_fd = os.open(log_dir / (name + ".log"), flags, 0o600)
     with os.fdopen(log_fd, "ab") as log:
         info = os.fstat(log.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
@@ -343,7 +376,9 @@ def post_start(root: Path, directory: Path, launched: dict[str, int]) -> bool:
     return False
 
 
-def execute(root: Path, directory: Path, research_lock: Path | None, accepted_free: Decimal | None) -> dict[str, Any]:
+def execute(
+    root: Path, directory: Path, research_lock: Path | None, accepted_free: Decimal | None,
+) -> dict[str, Any]:
     """Actual startup only from a confirmed offline boundary; never kills or resumes."""
     launched: dict[str, int] = {}
     pending = False
@@ -351,7 +386,7 @@ def execute(root: Path, directory: Path, research_lock: Path | None, accepted_fr
         with lifecycle_lock(directory):
             require_no_pending(directory)
             refs = load_capture(directory)
-            reasons = offline_blockers(root, refs)
+            reasons = offline_blockers(root, refs) + visible_conflicts(root)
             if reasons:
                 return {"status": "BLOCKED", "blockers": reasons, "launched": {}}
             if not config_supported(root):
@@ -369,9 +404,12 @@ def execute(root: Path, directory: Path, research_lock: Path | None, accepted_fr
                 stack.callback(os.close, job_fd)
                 fcntl.flock(job_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 for market in ("spot", "futures"):
-                    if not stack.enter_context(writer_lease(market, directory=root / "state" / "trading-writers")):
+                    acquired = stack.enter_context(
+                        writer_lease(market, directory=root / "state" / "trading-writers"),
+                    )
+                    if not acquired:
                         raise Blocked("MARKET_WRITER_BUSY_OR_UNAVAILABLE")
-                reasons = fresh_flat(root, accepted_free) + offline_blockers(root, refs)
+                reasons = fresh_flat(root, accepted_free) + offline_blockers(root, refs) + visible_conflicts(root)
                 if reasons:
                     return {"status": "BLOCKED", "blockers": reasons, "launched": {}}
                 if not lock_absent(research_lock):
@@ -410,24 +448,49 @@ def execute(root: Path, directory: Path, research_lock: Path | None, accepted_fr
         return result
 
 
+def native_start(root: Path, directory: Path) -> int:
+    """Serialize the ordinary native launcher with offline handoff execution."""
+    with lifecycle_lock(directory):
+        require_no_pending(directory)
+        return subprocess.run(
+            ["bash", str(root / "scripts/btc-stack.sh"), "start"],
+            cwd=root, env={**os.environ, "BTC_INTERNAL_NATIVE_START": "1"}, check=False,
+        ).returncode
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("capture", "status", "start-offline"))
+    parser.add_argument("command", choices=("capture", "status", "start-offline", "native-start"))
     parser.add_argument("--research-lock", type=Path)
     parser.add_argument("--accept-free-btc", type=Decimal)
     parser.add_argument("--confirm", default="")
     args = parser.parse_args()
     directory = ROOT / "state" / "maintenance"
     try:
+        if args.command == "native-start":
+            return native_start(ROOT, directory)
         if args.command == "capture":
             with lifecycle_lock(directory):
                 require_no_pending(directory)
                 result = capture(ROOT, directory)
         elif args.command == "status":
-            refs = load_capture(directory)
-            result = {"status": "OBSERVED", "blockers": offline_blockers(ROOT, refs)}
+            result = {"status": "OBSERVED", "blockers": []}
             try:
-                result["receipt"] = read_private_json(directory, RECEIPT)
+                refs = load_capture(directory)
+                result["blockers"] = offline_blockers(ROOT, refs) + visible_conflicts(ROOT)
+            except (OSError, ValueError, RuntimeError, TypeError, RecursionError):
+                result["blockers"] = ["CAPTURE_UNAVAILABLE_OR_INVALID"]
+            try:
+                require_no_pending(directory)
+                result["pending"] = False
+            except (OSError, ValueError, RuntimeError):
+                result["pending"] = True
+            try:
+                receipt = read_private_json(directory, RECEIPT)
+                state = receipt.get("status")
+                result["last_transaction"] = state if state in (
+                    "STARTING", "FAILED_REVIEW_REQUIRED", "STARTED_IN_DRAIN",
+                ) else "UNVERIFIED"
             except FileNotFoundError:
                 pass
         else:
