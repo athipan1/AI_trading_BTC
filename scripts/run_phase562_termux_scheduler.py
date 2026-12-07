@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import argparse
 import logging
+import signal
 from pathlib import Path
+from threading import Event
 
+from app.research.admission import DEFERRED, RESEARCH_GATE_DIR, ResearchAdmission
 from app.research.daily_scheduler import DailyResearchScheduler, DailySchedulerConfig
 
 
@@ -49,11 +52,24 @@ def main() -> int:
     )
     runner = Path(args.runner)
     state = Path(args.state)
-    if args.once:
-        result = scheduler.run_once(runner=runner, state_path=state)
-        print(result)
-        return 0 if result in {"SUCCESS", "NOT_DUE"} else 1
-    scheduler.run_forever(runner=runner, state_path=state)
+    stop = Event()
+
+    def request_stop(signum: int, frame: object) -> None:
+        stop.set()
+
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
+    with ResearchAdmission(RESEARCH_GATE_DIR).scheduler_lease() as acquired:
+        if not acquired:
+            logging.error("Research scheduler lease unavailable")
+            return DEFERRED
+        if stop.is_set():
+            return 0
+        if args.once:
+            result = scheduler.run_once(runner=runner, state_path=state)
+            print(result)
+            return 0 if result in {"SUCCESS", "NOT_DUE"} else DEFERRED if result == "DEFERRED" else 1
+        scheduler.run_forever(runner=runner, state_path=state, stop=stop)
     return 0
 
 
