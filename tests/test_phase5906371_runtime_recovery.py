@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import copy
+import ctypes
+import errno
 import json
 import os
 import signal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -327,10 +330,23 @@ def test_missing_python_api_only_allows_verified_native_android(
 
 
 def test_pidfd_probe_current_process_only() -> None:
-    result = pidfd.probe()
-    if result["status"] != "PASS":
-        pytest.skip("PIDFD unavailable in current kernel/interpreter; explicit device probe remains required")
-    assert result["backend"] in ("PYTHON", "ANDROID_LIBC", "ANDROID_ARM64_SYSCALL")
+    # Linux CI must not silently skip a broken subprocess probe on a supported kernel.
+    if callable(getattr(os, "pidfd_open", None)) and callable(getattr(signal, "pidfd_send_signal", None)):
+        try:
+            fd = os.pidfd_open(os.getpid(), 0)
+            try:
+                signal.pidfd_send_signal(fd, 0)
+            finally:
+                os.close(fd)
+        except OSError:
+            pytest.skip("Kernel denies PIDFD signal-zero self-test")
+        result = pidfd.probe()
+        assert result["status"] == "PASS" and result["backend"] == "PYTHON"
+    else:
+        result = pidfd.probe()
+        if result["status"] != "PASS":
+            pytest.skip("PIDFD unavailable in current interpreter; explicit device probe remains required")
+        assert result["backend"] in ("ANDROID_LIBC", "ANDROID_ARM64_SYSCALL")
 
 
 def test_pidfd_probe_rejects_terminated_child(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -339,3 +355,38 @@ def test_pidfd_probe_rejects_terminated_child(monkeypatch: pytest.MonkeyPatch) -
     report = pidfd.probe()
     assert report["status"] == "UNVERIFIED"
     assert report["child_returncode"] == -31
+
+
+def test_android_libc_backend_signature_and_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    opener, sender = Mock(return_value=12), Mock(return_value=0)
+    monkeypatch.setattr(pidfd.ctypes, "CDLL", lambda *args, **kwargs: SimpleNamespace(
+        pidfd_open=opener, pidfd_send_signal=sender,
+    ))
+    backend = pidfd.libc_backend()
+    assert backend.name == "ANDROID_LIBC"
+    assert backend.open(123, 0) == 12
+    backend.send(12, 0)
+    opener.assert_called_once_with(123, 0)
+    sender.assert_called_once_with(12, 0, None, 0)
+    ctypes.set_errno(errno.EPERM)
+    sender.return_value = -1
+    with pytest.raises(OSError) as exc:
+        backend.send(12, 0)
+    assert exc.value.errno == errno.EPERM
+
+
+def test_arm64_raw_backend_uses_only_fixed_pidfd_syscalls(monkeypatch: pytest.MonkeyPatch) -> None:
+    syscall = Mock(side_effect=[13, 0])
+    monkeypatch.setattr(pidfd.ctypes, "CDLL", lambda *args, **kwargs: SimpleNamespace(syscall=syscall))
+    monkeypatch.setattr(pidfd.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(pidfd.ctypes, "sizeof", lambda arg: 8)
+    backend = pidfd.libc_backend()
+    assert backend.name == "ANDROID_ARM64_SYSCALL"
+    assert backend.open(123, 0) == 13
+    backend.send(13, 0)
+    calls = syscall.call_args_list
+    assert [arg.value for arg in calls[0].args] == [434, 123, 0]
+    assert [arg.value for arg in calls[1].args] == [424, 13, 0, None, 0]
+    monkeypatch.setattr(pidfd.platform, "machine", lambda: "unknown")
+    with pytest.raises(NotImplementedError):
+        pidfd.libc_backend()
