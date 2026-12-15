@@ -275,11 +275,13 @@ def test_mid_cycle_halt_and_in_memory_latch_prevent_other_strategy(tmp_path: Pat
     baseline, triple = trader(tmp_path, "baseline"), trader(tmp_path, "triple_ema")
     baseline.run_once.side_effect = AutoTradingHalted("protection incomplete")
     path, journal = Mock(), Mock()
-    assert spot.run_strategy_cycle([baseline, triple], path, journal, watch=True, latched=False) == "MARKET_HALTED"
+    result = spot.run_strategy_cycle([baseline, triple], path, journal, watch=True, latched=False)
+    assert result == "MARKET_HALTED"
     triple.run_once.assert_not_called()
     journal.publish_circuit_breaker.assert_called_once()
     baseline.run_once.reset_mock()
-    assert spot.run_strategy_cycle([baseline, triple], path, journal, watch=True, latched=True) == "MARKET_HALTED"
+    result = spot.run_strategy_cycle([baseline, triple], path, journal, watch=True, latched=True)
+    assert result == "MARKET_HALTED"
     baseline.run_once.assert_not_called()
     triple.run_once.assert_not_called()
 
@@ -289,7 +291,8 @@ def test_unknown_attempt_prevents_both_strategies(tmp_path: Path) -> None:
     state = baseline.state_store.load()
     state["order_attempt"] = {"status": "UNCERTAIN"}
     baseline.state_store.save(state)
-    assert spot.run_strategy_cycle([baseline, triple], Mock(), Mock(), watch=True, latched=False) == "MARKET_HALTED"
+    result = spot.run_strategy_cycle([baseline, triple], Mock(), Mock(), watch=True, latched=False)
+    assert result == "MARKET_HALTED"
     baseline.run_once.assert_not_called()
     triple.run_once.assert_not_called()
     assert baseline.state_store.load() == state
