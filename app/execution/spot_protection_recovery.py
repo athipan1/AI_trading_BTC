@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any
 
 from app.auto_trading.historical_orphan_integrity import read_positions
 from app.auto_trading.maintenance import GATE_DIR, ROOT, MaintenanceGate
-from app.auto_trading.state_store import AutoTradeStateStore
 from app.auto_trading.writer_lease import tracked_pid_conflict
 from app.execution.binance_spot_protection import BinanceSpotProtectiveExitService
 from app.execution.binance_testnet import BinanceTestnetBroker, BinanceTestnetSafetyError
@@ -39,8 +40,11 @@ def identifier(value: object) -> str:
 def amount(value: object) -> Decimal:
     if type(value) not in (int, float, str, Decimal):
         raise EvidenceError("INVALID_AMOUNT")
-    result = Decimal(str(value))
-    if not result.is_finite() or result < 0:
+    raw = str(value)
+    if len(raw) > 64:
+        raise EvidenceError("INVALID_AMOUNT")
+    result = Decimal(raw)
+    if not result.is_finite() or result < 0 or abs(result.adjusted()) > 30:
         raise EvidenceError("INVALID_AMOUNT")
     return result
 
@@ -57,12 +61,14 @@ def mapping(payload: object) -> dict[str, Any]:
     return payload
 
 
-def order_history(broker: BinanceTestnetBroker, entry_id: str) -> list[dict[str, Any]]:
+def order_history(
+    broker: BinanceTestnetBroker, entry_id: str, *, symbol: str = SYMBOL,
+) -> list[dict[str, Any]]:
     payload = rows(broker._request(
         "GET", "/api/v3/allOrders",
-        params={"symbol": SYMBOL, "orderId": int(identifier(entry_id)), "limit": LIMIT}, signed=True,
+        params={"symbol": symbol, "orderId": int(identifier(entry_id)), "limit": LIMIT}, signed=True,
     ))
-    if len(payload) >= LIMIT:
+    if len(payload) >= LIMIT or any(row.get("symbol") != symbol for row in payload):
         raise EvidenceError("HISTORY_LIMIT_REACHED")
     ids = [identifier(row.get("orderId")) for row in payload]
     if len(set(ids)) != len(ids) or any(int(order_id) < int(entry_id) for order_id in ids):
@@ -70,12 +76,16 @@ def order_history(broker: BinanceTestnetBroker, entry_id: str) -> list[dict[str,
     return payload
 
 
-def assert_no_protection_history(broker: BinanceTestnetBroker, entry_id: str) -> None:
+def assert_no_protection_history(broker: BinanceTestnetBroker, entry_id: str, symbol: str) -> None:
     """Manual fresh-protection path must not bypass incomplete-history reconciliation."""
     try:
-        history = order_history(broker, entry_id)
+        exchange_symbol, _, _ = broker._symbol_parts(symbol)
+        history = order_history(broker, entry_id, symbol=exchange_symbol)
         prefix = f"protect-{entry_id}-"
-        if not any(str(row.get("orderId")) == entry_id for row in history):
+        if not any(
+            str(row.get("orderId")) == entry_id and row.get("symbol") == exchange_symbol
+            and row.get("side") == "BUY" and row.get("status") == "FILLED" for row in history
+        ):
             raise EvidenceError("ENTRY_HISTORY_MISSING")
         if any(str(row.get("clientOrderId", "")).startswith(prefix) for row in history):
             raise EvidenceError("PROTECTION_HISTORY_PRESENT")
@@ -246,6 +256,17 @@ def inspect_expired(
     }
 
 
+def read_state(path: Path) -> dict[str, Any]:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise EvidenceError("BASELINE_STATE_INVALID")
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise EvidenceError("BASELINE_STATE_INVALID")
+    return mapping(json.loads(raw))
+
+
 def inspect_recovery(broker: BinanceTestnetBroker, entry_id: str, list_id: str) -> dict[str, Any]:
     """Read local state with before/after checks; absence of a race is not writer proof."""
     report: dict[str, Any] = {
@@ -260,7 +281,9 @@ def inspect_recovery(broker: BinanceTestnetBroker, entry_id: str, list_id: str) 
         if not state_path.is_file():
             raise EvidenceError("BASELINE_STATE_MISSING")
         local = read_positions(positions_path)
-        before = AutoTradeStateStore(state_path).load()
+        before = read_state(state_path)
+        if any(not isinstance(row, dict) for row in local):
+            raise EvidenceError("LOCAL_POSITION_STORE_INVALID")
         matches = [row for row in local if str(row.get("order_id")) == entry_id]
         if len(matches) != 1:
             raise EvidenceError("LOCAL_ENTRY_NOT_UNIQUE")
@@ -271,14 +294,22 @@ def inspect_recovery(broker: BinanceTestnetBroker, entry_id: str, list_id: str) 
         report["other_unresolved_positions"] = len(other)
         report["baseline_halted"] = before.get("halted") is True
         attempt = before.get("order_attempt")
-        report["baseline_attempt_finalized"] = isinstance(attempt, dict) and attempt.get("status") == "FINALIZED"
+        report["baseline_attempt_finalized"] = (
+            isinstance(attempt, dict) and attempt.get("status") == "FINALIZED"
+            and attempt.get("action") == "BUY" and str(attempt.get("order_id")) == entry_id
+            and attempt.get("symbol") == PAIR
+        )
         if not report["baseline_halted"] or not report["baseline_attempt_finalized"]:
             raise EvidenceError("BASELINE_HALT_OR_ATTEMPT_UNVERIFIED")
         report["maintenance_mode"] = MaintenanceGate(GATE_DIR).status()
         report["tracked_spot_auto_conflict"] = tracked_pid_conflict(ROOT, "spot-auto")
         report.update(inspect_expired(broker, matches[0], list_id))
-        if read_positions(positions_path) != local or AutoTradeStateStore(state_path).load() != before:
+        if read_positions(positions_path) != local or read_state(state_path) != before:
             raise EvidenceError("LOCAL_STATE_CHANGED")
+        if report["maintenance_mode"] != "DRAIN":
+            report["blockers"].append("TRADING_DRAIN_UNVERIFIED")
+        if report["tracked_spot_auto_conflict"]:
+            report["blockers"].append("TRACKED_SPOT_AUTO_LIVE_OR_UNVERIFIED")
         if other:
             report["blockers"].append("OTHER_UNRESOLVED_POSITIONS")
         if not report["free_balance_covers_quantity"] or Decimal(report["locked_btc"]) != 0:
@@ -290,7 +321,7 @@ def inspect_recovery(broker: BinanceTestnetBroker, entry_id: str, list_id: str) 
         report["status"] = "EVIDENCE_OBSERVED_REVIEW_REQUIRED"
     except EvidenceError as exc:
         report["blockers"].append(str(exc))
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError, InvalidOperation):
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, InvalidOperation, OverflowError):
         report["blockers"].append("EVIDENCE_UNVERIFIED")
     return report
 
