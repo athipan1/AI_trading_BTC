@@ -22,11 +22,13 @@ def exchange_snapshot(broker: BinanceFuturesTestnetBroker) -> tuple[Decimal, int
     params = {"symbol": "BTCUSDT"}
     positions = rows(broker._request("GET", "/fapi/v3/positionRisk", params=params, signed=True))
     sides = [row.get("positionSide") for row in positions]
-    if len(set(sides)) != len(sides) or any(
+    if not positions or len(set(sides)) != len(sides) or any(
         row.get("symbol") != "BTCUSDT" or row.get("positionSide") not in ("BOTH", "LONG", "SHORT")
         for row in positions
     ):
         raise ValueError("position identity")
+    if any(row.get("positionSide") == "LONG" and amount(row.get("positionAmt")) != 0 for row in positions):
+        raise ValueError("unsupported long exposure")
     active = [amount(row.get("positionAmt")) for row in positions if amount(row.get("positionAmt")) != 0]
     if len(active) > 1 or any(qty > 0 for qty in active):
         raise ValueError("unsupported exposure")
@@ -62,7 +64,7 @@ def classify(
     row = active[0]
     if (
         row.get("status") != "OPEN" or row.get("symbol") != "BTC/USDT"
-        or row.get("strategy_id") != "triple_ema_short" or row.get("side") != "short"
+        or row.get("strategy_id") != "triple_ema_short" or row.get("side") != "sell"
         or Decimal(str(row.get("quantity"))) != qty
     ):
         return {**result, "reason": "LOCAL_EXCHANGE_MISMATCH"}
