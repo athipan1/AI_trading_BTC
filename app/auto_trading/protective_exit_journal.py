@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 
+from app.auto_trading.maintenance import MaintenanceGate
 from app.auto_trading.offline_handoff import atomic_json, lifecycle_lock, read_private_json
 from app.auto_trading.protective_exit_lifecycle import Leg, Stage, new_legs
 
@@ -83,7 +84,9 @@ class Journal:
             raise ValueError("invalid identity")
         sl, tp = new_legs(account_binding, entry_id, generation)
         intent = Intent(account_binding, entry_id, generation, quantity, sl, tp)
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Bootstrap only the private lock, not the trading maintenance mode.
+        with MaintenanceGate(self.directory)._lock(initialize=True):
+            pass
         with lifecycle_lock(self.directory):
             try:
                 (self.directory / RECORD).lstat()
