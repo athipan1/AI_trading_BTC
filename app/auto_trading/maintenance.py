@@ -137,6 +137,13 @@ class MaintenanceGate:
                 return
             try:
                 mode = self._read_mode()
+                if mode == "NORMAL":
+                    try:
+                        (self.directory / SPOT_RECOVERY_PENDING).lstat()
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        mode = "UNAVAILABLE"
             except (OSError, ValueError):
                 mode = "UNAVAILABLE"
             yield mode
