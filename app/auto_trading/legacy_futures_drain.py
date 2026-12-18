@@ -32,7 +32,9 @@ def exchange_snapshot(broker: BinanceFuturesTestnetBroker) -> tuple[Decimal, int
     active = [amount(row.get("positionAmt")) for row in positions if amount(row.get("positionAmt")) != 0]
     if len(active) > 1 or any(qty > 0 for qty in active):
         raise ValueError("unsupported exposure")
-    orders = count_orders(broker._request("GET", "/fapi/v1/openOrders", params=params, signed=True), "orderId")
+    orders = count_orders(
+        broker._request("GET", "/fapi/v1/openOrders", params=params, signed=True), "orderId",
+    )
     algo = count_orders(
         broker._request("GET", "/fapi/v1/openAlgoOrders", params=params, signed=True), "algoId",
     )
