@@ -35,7 +35,13 @@ from app.auto_trading.legacy_handoff import (
     inventory_review,
     validation_store_observation,
 )
-from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT, SPOT_RECOVERY_PENDING, MaintenanceGate, local_state
+from app.auto_trading.maintenance import (
+    HANDOFF_PENDING,
+    ROOT,
+    SPOT_RECOVERY_PENDING,
+    MaintenanceGate,
+    local_state,
+)
 from app.auto_trading.runtime_adoption import ENGINES, adoption_status
 from app.auto_trading.writer_lease import writer_lease
 from app.config import Settings
