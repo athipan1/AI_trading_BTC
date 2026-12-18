@@ -550,7 +550,8 @@ termux_handoff() (
 
 termux_start() {
   local gate="$REPO_ROOT/state/maintenance"
-  if [[ -e "$gate/handoff.pending" || -L "$gate/handoff.pending" ]]; then
+  if [[ -e "$gate/handoff.pending" || -L "$gate/handoff.pending" \
+     || -e "$gate/spot-recovery.pending" || -L "$gate/spot-recovery.pending" ]]; then
     echo "Native start blocked: offline handoff pending review." >&2
     return 1
   fi

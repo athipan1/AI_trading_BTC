@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT, MaintenanceGate
+from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT, SPOT_RECOVERY_PENDING, MaintenanceGate
 from app.research.ownership import (
     inherited_owner,
     owner_report,
@@ -65,12 +65,12 @@ class ResearchAdmission(MaintenanceGate):
     def resume(self) -> None:
         with self._lock():
             self._read_mode()
-            try:
-                (self.directory.parent / "maintenance" / HANDOFF_PENDING).lstat()
-            except FileNotFoundError:
-                pass
-            else:
-                raise ValueError("offline handoff pending operator review")
+            for name in (HANDOFF_PENDING, SPOT_RECOVERY_PENDING):
+                try:
+                    (self.directory.parent / "maintenance" / name).lstat()
+                except FileNotFoundError:
+                    continue
+                raise ValueError("offline handoff or Spot recovery pending operator review")
             fd = self._open_private(LEASE, os.O_RDWR)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -94,6 +94,12 @@ class ResearchAdmission(MaintenanceGate):
                 self._initialize()
                 with self._lock():
                     if self._read_mode() == "NORMAL" and runner_allowed(self):
+                        try:
+                            (self.directory.parent / "maintenance" / SPOT_RECOVERY_PENDING).lstat()
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            raise ValueError("Spot recovery pending")
                         fd = self._open_private(LEASE, os.O_RDWR)
                         try:
                             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

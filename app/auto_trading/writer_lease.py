@@ -16,7 +16,7 @@ from functools import wraps
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
-from app.auto_trading.maintenance import GATE_DIR, ROOT, MaintenanceGate
+from app.auto_trading.maintenance import GATE_DIR, ROOT, SPOT_RECOVERY_PENDING, MaintenanceGate
 from app.integrations.hermes3d.runtime_operations import private_directory, private_read
 from app.notifications.cutover import bounded_read, process_start
 
@@ -32,8 +32,10 @@ class WriterBusy(RuntimeError):
 
 
 @contextmanager
-def writer_lease(name: str, *, directory: Path | None = None) -> Iterator[bool]:
-    if name not in NAMES:
+def writer_lease(
+    name: str, *, directory: Path | None = None, recovery: bool = False,
+) -> Iterator[bool]:
+    if name not in NAMES or (recovery and name != "spot"):
         raise ValueError("unknown writer scope")
     gate = MaintenanceGate(directory if directory is not None else WRITER_DIR)
     fd = None
@@ -43,6 +45,14 @@ def writer_lease(name: str, *, directory: Path | None = None) -> Iterator[bool]:
             gate._validate_directory()
             fd = gate._open_private(name + ".lock", os.O_RDWR | os.O_CREAT)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if name in {"spot", "spot-auto", "spot-monitor"} and not recovery:
+                pending = gate.directory.parent / "maintenance" / SPOT_RECOVERY_PENDING
+                try:
+                    pending.lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise ValueError("Spot recovery pending")
         except (OSError, ValueError, NotImplementedError):
             if fd is not None:
                 os.close(fd)

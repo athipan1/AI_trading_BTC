@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.auto_trading.exchange_readiness import configured_brokers, observe
+from app.auto_trading.guarded_spot_recovery import status as spot_recovery_status
 from app.auto_trading.historical_orphan_integrity import inspect_positions
 from app.auto_trading.legacy_handoff import handoff_observation, inventory_review
 from app.auto_trading.maintenance import GATE_DIR, ROOT, MaintenanceGate, local_state
@@ -177,6 +178,10 @@ def preflight(
         research_processes=research_process_scan(root),
         research_ownership=owner_report(MaintenanceGate(root / "state/research-maintenance"), root),
     )
+    recovery = spot_recovery_status(root)
+    result["spot_recovery"] = recovery
+    if recovery["pending"] or recovery["stage"] == "UNVERIFIED":
+        result["blockers"].append("SPOT_RECOVERY_PENDING_OR_UNVERIFIED")
     result.update(started_at=started.isoformat(), checked_at=datetime.now(UTC).isoformat())
     return result
 
@@ -200,6 +205,7 @@ def main() -> int:
                 "research_ownership": owner_report(
                     MaintenanceGate(ROOT / "state/research-maintenance"), ROOT,
                 ),
+                "spot_recovery": spot_recovery_status(ROOT),
                 "readiness": "BLOCKED", "restart_authorized": False,
             }
         else:

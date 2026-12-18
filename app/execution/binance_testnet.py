@@ -447,7 +447,9 @@ class BinanceTestnetBroker:
             estimated_notional=estimated_notional,
         )
 
-    def place_market_sell_quantity(self, symbol: str, quantity: float) -> dict:
+    def place_market_sell_quantity(
+        self, symbol: str, quantity: float, *, recovery_client_id: str | None = None,
+    ) -> dict:
         if quantity <= 0:
             raise ValueError("sell quantity must be positive")
         market = self._load_market(symbol)
@@ -464,6 +466,14 @@ class BinanceTestnetBroker:
             raise ValueError("rounded sell quantity is zero")
         if rounded_quantity > requested_quantity:
             raise BinanceTestnetSafetyError("rounded sell quantity exceeds tracked quantity")
+
+        if recovery_client_id is not None and (
+            not recovery_client_id.startswith("recovery-") or len(recovery_client_id) > 36
+            or not recovery_client_id.isascii()
+            or not recovery_client_id.removeprefix("recovery-").isdigit()
+            or rounded_quantity != requested_quantity
+        ):
+            raise BinanceTestnetSafetyError("invalid recovery identity or non-exact exit quantity")
 
         account = self._account()
         available_base = self._free_balance(account, base)
@@ -489,6 +499,7 @@ class BinanceTestnetBroker:
                 "type": "MARKET",
                 "newOrderRespType": "FULL",
                 "quantity": self._format_decimal(rounded_quantity),
+                **({"newClientOrderId": recovery_client_id} if recovery_client_id is not None else {}),
             },
             signed=True,
         )
