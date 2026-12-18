@@ -145,6 +145,10 @@ def boundary(root: Path, *, recovering: bool, research_lock: Path | None) -> Ite
             raise Blocked("OFFLINE_HANDOFF_PENDING")
         if pending(root) != recovering:
             raise Blocked("RECOVERY_PENDING_STATE_MISMATCH")
+        if recovering:
+            marker = read_private_json(directory, SPOT_RECOVERY_PENDING)
+            if marker != {"schema_version": 1, "entry_id": journal(root)["entry_id"]}:
+                raise Blocked("RECOVERY_MARKER_INVALID")
         stack.enter_context(research._lock())
         if research._read_mode() != "DRAIN" or not lock_absent(research_lock):
             raise Blocked("RESEARCH_DRAIN_OR_LEGACY_LOCK_UNVERIFIED")
@@ -278,7 +282,7 @@ def submit(root: Path, broker: BinanceTestnetBroker, entry_id: str, list_id: str
     bid = broker._book_price(evidence.SYMBOL, "sell")
     minimum = broker._min_notional(market)
     if (
-        step <= 0 or qty % step != 0 or bid <= 0
+        step <= 0 or qty % step != 0 or bid <= 0 or bid > evidence.amount(proof["stop_loss"])
         or (minimum is not None and qty * bid < minimum)
         or qty * bid > evidence.amount(broker.max_exit_notional_usdt)
     ):
@@ -465,6 +469,7 @@ def restore(root: Path, broker: BinanceTestnetBroker) -> dict[str, Any]:
     if digest(evidence.read_state(path)) != row["restored_state_hash"]:
         raise Blocked("BASELINE_RESTORE_UNVERIFIED")
     # Final release does not resume either gate or launch anything.
+    assert_offline(root)
     (gate_dir(root) / SPOT_RECOVERY_PENDING).unlink()
     fd = os.open(gate_dir(root), os.O_DIRECTORY | os.O_RDONLY)
     try:
@@ -476,18 +481,21 @@ def restore(root: Path, broker: BinanceTestnetBroker) -> dict[str, Any]:
 
 def status(root: Path) -> dict[str, Any]:
     result: dict[str, Any] = {
-        "stage": "NONE", "pending": pending(root), "restart_authorized": False,
+        "stage": "NONE", "pending": True, "restart_authorized": False,
         "resume_authorized": False,
     }
     try:
+        result["pending"] = pending(root)
         row = journal(root)
+        if not result["pending"] and row["stage"] != "RESTORED":
+            raise Blocked("RECOVERY_MARKER_MISSING")
         for key in ("stage", "entry_id", "list_id", "client_id", "quantity", "exit_id"):
             if key in row:
                 result[key] = row[key]
     except FileNotFoundError:
         if result["pending"]:
             result["stage"] = "UNVERIFIED"
-    except (OSError, ValueError, KeyError, RuntimeError, TypeError, InvalidOperation):
+    except (OSError, ValueError, KeyError, RuntimeError, TypeError, InvalidOperation, RecursionError):
         result["stage"] = "UNVERIFIED"
     return result
 
@@ -509,7 +517,9 @@ def main() -> int:
             required = {"submit": CONFIRM_EXIT, "reconcile": CONFIRM_RECONCILE, "restore": CONFIRM_RESTORE}
             if args.confirm != required[args.command]:
                 raise Blocked("EXPLICIT_OFFLINE_CONFIRMATION_REQUIRED")
-            with boundary(ROOT, recovering=args.command != "submit", research_lock=args.research_lock) as broker:
+            with boundary(
+                ROOT, recovering=args.command != "submit", research_lock=args.research_lock,
+            ) as broker:
                 if args.command == "submit":
                     submit(
                         ROOT, broker, evidence.identifier(args.entry_id), evidence.identifier(args.list_id),
