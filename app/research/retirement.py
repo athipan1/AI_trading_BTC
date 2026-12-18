@@ -16,6 +16,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from app.auto_trading import pidfd
 from app.auto_trading.maintenance import ROOT
 from app.notifications.cutover import bounded_read, native_python
 from app.research import ownership as owner
@@ -325,10 +326,14 @@ def retire_native(gate: ResearchAdmission, root: Path, research: Path, lock: Pat
     """Only a native Python scheduler, never a PRoot tracer or guest PID."""
     if not native_python(os.fsencode(Path("/proc/self/exe").readlink())):
         raise Blocked("NATIVE_TERMUX_REQUIRED")
-    if not (
-        callable(getattr(os, "pidfd_open", None)) and callable(getattr(signal, "pidfd_send_signal", None))
-    ):
-        raise Blocked("PIDFD_UNAVAILABLE")
+    try:
+        backend = pidfd.backend()
+    except (OSError, NotImplementedError, AttributeError):
+        raise Blocked("PIDFD_UNAVAILABLE") from None
+    if backend.name != "PYTHON":
+        compatibility = pidfd.probe()
+        if compatibility.get("status") != "PASS" or compatibility.get("backend") != backend.name:
+            raise Blocked("PIDFD_UNAVAILABLE")
     with idle_boundary(gate, lock_scheduler=True):
         row = record(gate)
         if row["phase"] != "PREPARED" or owner.policy(gate) != "LEGACY":
@@ -346,7 +351,7 @@ def retire_native(gate: ResearchAdmission, root: Path, research: Path, lock: Pat
         expected = next(ref for ref in row["references"] if ref["pid"] == target["pid"])
         if expected["environment"] != "NATIVE_TERMUX" or target.get("tracked_pid_match") is not True:
             raise Blocked("NATIVE_TARGET_CHANGED")
-        fd = os.pidfd_open(target["pid"], 0)
+        fd = backend.open(target["pid"], 0)
         try:
             current = idle_candidates(root, row["references"], allow_absent=True)
             if target not in current or not native_python(os.fsencode(
@@ -363,7 +368,7 @@ def retire_native(gate: ResearchAdmission, root: Path, research: Path, lock: Pat
             fields = raw[raw.rfind(b")") + 1:].split()
             if len(fields) < 20 or fields[0] != b"S" or fields[19] != target["start"].encode("ascii"):
                 raise Blocked("NATIVE_TARGET_NOT_SLEEPING")
-            signal.pidfd_send_signal(fd, signal.SIGTERM)
+            backend.send(fd, signal.SIGTERM)
             poller = select.poll()
             poller.register(fd, select.POLLIN)
             if not poller.poll(10000) or not owner.pid_absent(target["pid"]):

@@ -275,6 +275,7 @@ def test_native_retirement_refuses_pidfd_unavailable(
     retire.prepare(gate, root, research, lock)
     monkeypatch.setattr(retire, "native_python", lambda path: True)
     monkeypatch.setattr(os, "pidfd_open", None, raising=False)
+    monkeypatch.setattr(retire.pidfd, "native_android", lambda: False)
     with pytest.raises(retire.Blocked, match="PIDFD_UNAVAILABLE"):
         retire.retire_native(gate, root, research, lock)
 
@@ -309,3 +310,20 @@ def test_native_policy_suppressed_while_prepared(
     offline(boundary)
     retire.activate(gate, root, research, lock)
     assert owner.main() == 1
+
+
+def test_native_retirement_refuses_unverified_android_fallback(
+    boundary: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gate, root, research, lock = arguments(boundary)
+    retire.prepare(gate, root, research, lock)
+    monkeypatch.setattr(retire, "native_python", lambda path: True)
+    opener, sender = Mock(), Mock()
+    monkeypatch.setattr(retire.pidfd, "backend", lambda: retire.pidfd.Backend(
+        "ANDROID_LIBC", opener, sender,
+    ))
+    monkeypatch.setattr(retire.pidfd, "probe", lambda: {"status": "UNVERIFIED"})
+    with pytest.raises(retire.Blocked, match="PIDFD_UNAVAILABLE"):
+        retire.retire_native(gate, root, research, lock)
+    opener.assert_not_called()
+    sender.assert_not_called()

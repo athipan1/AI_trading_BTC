@@ -7,6 +7,7 @@ import os
 from app.auto_trading.writer_lease import WriterBusy, required_writer
 from app.execution.binance_spot_protection import BinanceSpotProtectiveExitService
 from app.execution.binance_testnet import BinanceTestnetBroker
+from app.execution.spot_protection_recovery import assert_no_protection_history
 from app.monitoring.position_store import PositionStore
 
 CONFIRMATION_TOKEN = "BINANCE_TESTNET_PROTECT"
@@ -67,6 +68,7 @@ def _run(args: argparse.Namespace) -> int:
         print(json.dumps(audit, indent=2, sort_keys=True))
         return 0
 
+    assert_no_protection_history(broker, str(position["order_id"]), str(position["symbol"]))
     result = service.place_oco(
         symbol=str(position["symbol"]),
         entry_order_id=str(position["order_id"]),

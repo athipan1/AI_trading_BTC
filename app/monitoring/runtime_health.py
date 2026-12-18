@@ -78,7 +78,7 @@ def trading_log_health(path: Path, strategies: tuple[str, ...]) -> str:
         if event == "FILL_RECONCILIATION":
             latest["fills"] = "FILL_ERROR" if item.get("error_count", 0) else "OK"
     if any(value in {
-        "CHECK_ERROR", "FUTURES_SHORT_CHECK_ERROR", "AUTO_TRADING_HALTED",
+        "CHECK_ERROR", "FUTURES_SHORT_CHECK_ERROR", "AUTO_TRADING_HALTED", "SPOT_MARKET_BLOCKED",
         "FUTURES_SHORT_HALTED", "POSITION_RECONCILIATION_REQUIRED", "FILL_ERROR",
     } for value in latest.values()):
         return "ENGINE_ATTENTION"

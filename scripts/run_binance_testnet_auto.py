@@ -153,6 +153,73 @@ def build_traders(args: argparse.Namespace) -> list[TestnetAutoTrader]:
     return [baseline, triple]
 
 
+def market_execution_blockers(traders: list[TestnetAutoTrader]) -> dict[str, str]:
+    """Read every shared-Spot strategy state before permitting any strategy execution."""
+    blockers = {}
+    for trader in traders:
+        try:
+            state = trader.state_store.load()
+            attempt = state.get("order_attempt")
+            if state.get("halted") is not False:
+                blockers[trader.strategy_id] = "HALTED_OR_UNVERIFIED"
+            elif attempt is not None and (
+                not isinstance(attempt, dict) or attempt.get("status") != "FINALIZED"
+            ):
+                blockers[trader.strategy_id] = "ATTEMPT_UNRESOLVED"
+        except (OSError, ValueError, RuntimeError, TypeError, RecursionError):
+            blockers[trader.strategy_id] = "STATE_UNVERIFIED"
+    return blockers
+
+
+def run_strategy_cycle(
+    traders: list[TestnetAutoTrader],
+    trade_path: TradePathObserver,
+    event_journal: Hermes3DEventJournal,
+    *,
+    watch: bool,
+    latched: bool,
+) -> str:
+    """Contain a strategy fault without admitting another writer on shared inventory."""
+    for trader in traders:
+        blockers = market_execution_blockers(traders)
+        if latched or blockers:
+            for candidate in traders:
+                print(json.dumps({
+                    "event": "SPOT_MARKET_BLOCKED",
+                    "strategy_id": candidate.strategy_id,
+                    "blockers": blockers,
+                    "latched": latched,
+                }, sort_keys=True))
+            if not watch:
+                raise SystemExit(2)
+            return "MARKET_HALTED"
+        try:
+            result = trader.run_once()
+            trade_path.capture_result(result)
+            event_journal.publish_result(result)
+            print(json.dumps(result, sort_keys=True))
+        except AutoTradingHalted as exc:
+            event_journal.publish_circuit_breaker(strategy_id=trader.strategy_id, reason=str(exc))
+            print(json.dumps({
+                "event": "AUTO_TRADING_HALTED",
+                "strategy_id": trader.strategy_id,
+                "reason": str(exc),
+            }, sort_keys=True))
+            if not watch:
+                raise SystemExit(2) from exc
+            return "MARKET_HALTED"
+        except Exception as exc:
+            print(json.dumps({
+                "event": "CHECK_ERROR",
+                "strategy_id": trader.strategy_id,
+                "error": f"{exc.__class__.__name__}: {exc}",
+            }, sort_keys=True))
+            if not watch:
+                raise
+            return "CHECK_ERROR"
+    return "OK"
+
+
 def main() -> None:
     args = parse_args()
     if args.confirm != CONFIRMATION_TOKEN:
@@ -185,7 +252,7 @@ def _run(args: argparse.Namespace, interval_seconds: int) -> None:
                 "\n".join(
                     [
                         "Trading BTC",
-                        "🤖 Binance Spot Testnet Multi-Strategy Auto Trading เริ่มทำงาน",
+                        "🤖 Binance Spot Testnet Auto Trading เริ่มตรวจสอบสถานะ (DRAIN/HALT อาจระงับงาน)",
                         f"คู่: {primary.symbol}",
                         f"Timeframe: {primary.timeframe}",
                         "Market data: Binance Public Spot (read-only)",
@@ -214,75 +281,45 @@ def _run(args: argparse.Namespace, interval_seconds: int) -> None:
         and args.state_store == "state/binance-testnet-auto.json"
         and args.position_store == "state/binance-testnet-positions.json"
     )
+    market_latched = False
     while True:
         with writer_lease("spot") as acquired:
             if acquired:
                 if default_scope and primary.maintenance_gate is not None:
                     publish_adoption("spot-auto", primary.maintenance_gate)
-                for trader in traders:
+                cycle = run_strategy_cycle(
+                    traders, trade_path, event_journal, watch=args.watch, latched=market_latched,
+                )
+                market_latched = market_latched or cycle == "MARKET_HALTED"
+
+                if cycle == "OK":
                     try:
-                        result = trader.run_once()
-                        trade_path.capture_result(result)
-                        event_journal.publish_result(result)
-                        print(json.dumps(result, sort_keys=True))
-                    except AutoTradingHalted as exc:
-                        event_journal.publish_circuit_breaker(
-                            strategy_id=trader.strategy_id,
-                            reason=str(exc),
-                        )
+                        live_price = primary.broker.current_price(primary.symbol)
+                        observed = trade_path.observe_open_positions(primary.symbol, float(live_price))
                         print(
                             json.dumps(
                                 {
-                                    "event": "AUTO_TRADING_HALTED",
-                                    "strategy_id": trader.strategy_id,
-                                    "reason": str(exc),
-                                    "state": trader.state_store.load(),
+                                    "event": "TRADE_PATH_OBSERVATION",
+                                    "source": "spot_live_price",
+                                    "price": live_price,
+                                    "positions_observed": observed,
                                 },
                                 sort_keys=True,
                             )
                         )
-                        raise SystemExit(2) from exc
                     except Exception as exc:
                         print(
                             json.dumps(
                                 {
-                                    "event": "CHECK_ERROR",
-                                    "strategy_id": trader.strategy_id,
+                                    "event": "TRADE_PATH_OBSERVATION_WARNING",
                                     "error": f"{exc.__class__.__name__}: {exc}",
                                 },
                                 sort_keys=True,
                             )
                         )
-                        if not args.watch:
-                            raise
 
-                try:
-                    live_price = primary.broker.current_price(primary.symbol)
-                    observed = trade_path.observe_open_positions(primary.symbol, float(live_price))
-                    print(
-                        json.dumps(
-                            {
-                                "event": "TRADE_PATH_OBSERVATION",
-                                "source": "spot_live_price",
-                                "price": live_price,
-                                "positions_observed": observed,
-                            },
-                            sort_keys=True,
-                        )
-                    )
-                except Exception as exc:
-                    print(
-                        json.dumps(
-                            {
-                                "event": "TRADE_PATH_OBSERVATION_WARNING",
-                                "error": f"{exc.__class__.__name__}: {exc}",
-                            },
-                            sort_keys=True,
-                        )
-                    )
-
-                reconciliation = reconciler.reconcile_all()
-                print(json.dumps({"event": "FILL_RECONCILIATION", **reconciliation}, sort_keys=True))
+                    reconciliation = reconciler.reconcile_all()
+                    print(json.dumps({"event": "FILL_RECONCILIATION", **reconciliation}, sort_keys=True))
 
             else:
                 print(json.dumps({"event": "WRITER_BUSY_OR_UNAVAILABLE"}))
