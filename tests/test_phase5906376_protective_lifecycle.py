@@ -56,5 +56,7 @@ def test_unverified_fills_block_reconciliation() -> None:
     sl, tp = new_legs("account", "entry", 1)
     sl = sl.begin().observe(client_id=sl.client_id, exchange_id="1", terminal=True, filled=Decimal("1"))
     tp = tp.begin().observe(client_id=tp.client_id, exchange_id="2", terminal=True, filled=Decimal("0"))
-    result = review(sl, tp, original_quantity=Decimal("1"), remaining_quantity=Decimal("0"), fills_verified=False)
+    result = review(
+        sl, tp, original_quantity=Decimal("1"), remaining_quantity=Decimal("0"), fills_verified=False,
+    )
     assert result["stage"] == "REVIEW_REQUIRED"
