@@ -6,10 +6,10 @@ import hashlib
 import json
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from enum import Enum
+from enum import StrEnum
 
 
-class Stage(str, Enum):
+class Stage(StrEnum):
     PREPARED = "PREPARED"
     SUBMITTING = "SUBMITTING"
     UNKNOWN = "UNKNOWN"
