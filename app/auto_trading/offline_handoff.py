@@ -35,7 +35,7 @@ from app.auto_trading.legacy_handoff import (
     inventory_review,
     validation_store_observation,
 )
-from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT, MaintenanceGate, local_state
+from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT, SPOT_RECOVERY_PENDING, MaintenanceGate, local_state
 from app.auto_trading.runtime_adoption import ENGINES, adoption_status
 from app.auto_trading.writer_lease import writer_lease
 from app.config import Settings
@@ -373,12 +373,13 @@ def lifecycle_lock(directory: Path) -> Iterator[None]:
 
 
 def require_no_pending(directory: Path) -> None:
-    try:
-        with private_directory(directory) as dir_fd:
-            with private_read(dir_fd, PENDING):
-                raise Blocked("PREVIOUS_HANDOFF_PENDING")
-    except FileNotFoundError:
-        return
+    for name in (PENDING, SPOT_RECOVERY_PENDING):
+        try:
+            with private_directory(directory) as dir_fd:
+                with private_read(dir_fd, name):
+                    raise Blocked("PREVIOUS_HANDOFF_PENDING" if name == PENDING else "SPOT_RECOVERY_PENDING")
+        except FileNotFoundError:
+            continue
 
 
 def launch(root: Path, name: str) -> int:
