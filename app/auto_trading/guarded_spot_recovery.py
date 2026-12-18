@@ -24,8 +24,14 @@ from app.auto_trading.exchange_readiness import configured_brokers, observe
 from app.auto_trading.historical_orphan_integrity import inspect_positions, read_positions
 from app.auto_trading.legacy_handoff import PROCESSES, validation_store_observation
 from app.auto_trading.maintenance import HANDOFF_PENDING, ROOT, SPOT_RECOVERY_PENDING, MaintenanceGate
-from app.auto_trading.offline_handoff import atomic_json, config_supported, lifecycle_lock, read_private_json
-from app.auto_trading.offline_handoff import visible_conflicts
+from app.auto_trading.offline_handoff import (
+    atomic_json,
+    config_supported,
+    lifecycle_lock,
+    lock_absent,
+    read_private_json,
+    visible_conflicts,
+)
 from app.auto_trading.pidfd import native_android
 from app.auto_trading.state_store import AutoTradeStateStore
 from app.auto_trading.writer_lease import tracked_pid_conflict, writer_lease
@@ -122,7 +128,7 @@ def assert_offline(root: Path) -> None:
 
 
 @contextmanager
-def boundary(root: Path, *, recovering: bool) -> Iterator[BinanceTestnetBroker]:
+def boundary(root: Path, *, recovering: bool, research_lock: Path | None) -> Iterator[BinanceTestnetBroker]:
     """No automatic stop; only a separately operator-reviewed offline boundary."""
     directory = gate_dir(root)
     trading = MaintenanceGate(directory)
@@ -140,8 +146,8 @@ def boundary(root: Path, *, recovering: bool) -> Iterator[BinanceTestnetBroker]:
         if pending(root) != recovering:
             raise Blocked("RECOVERY_PENDING_STATE_MISMATCH")
         stack.enter_context(research._lock())
-        if research._read_mode() != "DRAIN":
-            raise Blocked("RESEARCH_DRAIN_REQUIRED")
+        if research._read_mode() != "DRAIN" or not lock_absent(research_lock):
+            raise Blocked("RESEARCH_DRAIN_OR_LEGACY_LOCK_UNVERIFIED")
         fd = research._open_private(LEASE, os.O_RDWR)
         stack.callback(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -176,6 +182,8 @@ def boundary(root: Path, *, recovering: bool) -> Iterator[BinanceTestnetBroker]:
                 )
             ):
                 raise Blocked("OTHER_STRATEGY_STATE_UNVERIFIED")
+        if not lock_absent(research_lock):
+            raise Blocked("RESEARCH_LOCK_CHANGED")
         yield spot
 
 
@@ -243,7 +251,10 @@ def submit(root: Path, broker: BinanceTestnetBroker, entry_id: str, list_id: str
     expected_ids = {entry_id, *(leg["order_id"] for leg in proof["legs"])}
     if (
         not expected_ids <= {str(item.get("orderId")) for item in history}
-        or any(item.get("side") == "SELL" and str(item.get("orderId")) not in expected_ids for item in history)
+        or any(
+            item.get("side") == "SELL" and str(item.get("orderId")) not in expected_ids
+            for item in history
+        )
         or any(str(item.get("clientOrderId")) == "recovery-" + entry_id for item in history)
     ):
         raise Blocked("RECOVERY_HISTORY_CONFLICT")
@@ -262,6 +273,16 @@ def submit(root: Path, broker: BinanceTestnetBroker, entry_id: str, list_id: str
         or local_snapshot(root, entry_id) != (local, target, state)
     ):
         raise Blocked("RECOVERY_BOUNDARY_CHANGED")
+    market = broker._load_market(evidence.PAIR)
+    step = broker._market_step_size(market)
+    bid = broker._book_price(evidence.SYMBOL, "sell")
+    minimum = broker._min_notional(market)
+    if (
+        step <= 0 or qty % step != 0 or bid <= 0
+        or (minimum is not None and qty * bid < minimum)
+        or qty * bid > evidence.amount(broker.max_exit_notional_usdt)
+    ):
+        raise Blocked("EXACT_EXIT_FILTERS_UNVERIFIED")
     assert_offline(root)
     atomic_json(gate_dir(root), SPOT_RECOVERY_PENDING, {"schema_version": 1, "entry_id": entry_id})
     persist(root, row)
@@ -297,7 +318,11 @@ def confirmed_exit(broker: BinanceTestnetBroker, row: dict[str, Any]) -> tuple[s
     if len(prior) + 1 != len(history) or history_digest(prior) != row["history_hash"]:
         raise Blocked("ORDER_HISTORY_CHANGED")
     entry = evidence.query_order(broker, entry_id)
+    if entry.get("side") != "BUY" or entry.get("status") != "FILLED":
+        raise Blocked("ENTRY_CHANGED")
     summaries = []
+    closed_at = ""
+    entry_time = 0
     for order_id, raw, is_buy in ((entry_id, entry, True), (exit_id, order, False)):
         fills = evidence.query_fills(broker, order_id)
         if (
@@ -317,15 +342,22 @@ def confirmed_exit(broker: BinanceTestnetBroker, row: dict[str, Any]) -> tuple[s
         )
         if not summary.commission_quote_complete:
             raise Blocked("FEE_VALUATION_UNVERIFIED")
-        if not is_buy:
-            if summary.commission_by_asset.get("BTC", 0) != 0:
-                raise Blocked("EXIT_BASE_FEE_REQUIRES_REVIEW")
-            times = [item.get("time") for item in fills]
-            if any(type(value) is not int or value <= 0 for value in times):
-                raise Blocked("EXIT_FILL_TIME_UNVERIFIED")
+        times = [item.get("time") for item in fills]
+        if any(type(value) is not int or value <= 0 for value in times):
+            raise Blocked("FILL_TIME_UNVERIFIED")
+        if is_buy:
+            entry_time = max(times)
+            net = evidence.amount(raw.get("executedQty")) - sum((
+                evidence.amount(item.get("commission")) for item in fills if item["commissionAsset"] == "BTC"
+            ), Decimal(0))
+            if net < qty:
+                raise Blocked("ENTRY_NET_QUANTITY_CHANGED")
+        else:
+            if summary.commission_by_asset.get("BTC", 0) != 0 or min(times) < entry_time:
+                raise Blocked("EXIT_FEE_OR_TIME_REQUIRES_REVIEW")
             closed_at = datetime.fromtimestamp(max(times) / 1000, UTC).isoformat()
         summaries.append(summary.to_dict())
-    if account(broker) != (binding, free):
+    if not closed_at or account(broker) != (binding, free):
         raise Blocked("ACCOUNT_CHANGED_DURING_RECONCILIATION")
     return exit_id, summaries[0], summaries[1], closed_at
 
@@ -390,9 +422,9 @@ def reconcile(root: Path, broker: BinanceTestnetBroker) -> dict[str, Any]:
             assert_offline(root)
             no_temp(path)
             PositionStore(path).save(replacement)
-            sync_saved(path)
         elif digest(local) != row["closed_positions_hash"]:
             raise Blocked("LOCAL_COMMIT_CONFLICT")
+        sync_saved(path)
         row["stage"] = "RECONCILED"
         persist(root, row)
     if digest(read_positions(path)) != row["closed_positions_hash"]:
@@ -425,9 +457,9 @@ def restore(root: Path, broker: BinanceTestnetBroker) -> dict[str, Any]:
             assert_offline(root)
             no_temp(path)
             AutoTradeStateStore(path).save(row["restored_state"])
-            sync_saved(path)
         elif digest(state) != row["restored_state_hash"]:
             raise Blocked("BASELINE_RESTORE_CONFLICT")
+        sync_saved(path)
         row["stage"] = "RESTORED"
         persist(root, row)
     if digest(evidence.read_state(path)) != row["restored_state_hash"]:
@@ -463,6 +495,7 @@ def status(root: Path) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("status", "submit", "reconcile", "restore"))
+    parser.add_argument("--research-lock", type=Path)
     parser.add_argument("--entry-id")
     parser.add_argument("--list-id")
     parser.add_argument("--accept-quantity", type=Decimal)
@@ -476,19 +509,22 @@ def main() -> int:
             required = {"submit": CONFIRM_EXIT, "reconcile": CONFIRM_RECONCILE, "restore": CONFIRM_RESTORE}
             if args.confirm != required[args.command]:
                 raise Blocked("EXPLICIT_OFFLINE_CONFIRMATION_REQUIRED")
-            with boundary(ROOT, recovering=args.command != "submit") as broker:
+            with boundary(ROOT, recovering=args.command != "submit", research_lock=args.research_lock) as broker:
                 if args.command == "submit":
-                    submit(ROOT, broker, evidence.identifier(args.entry_id), evidence.identifier(args.list_id),
-                           evidence.amount(args.accept_quantity), evidence.amount(args.accept_free_btc))
+                    submit(
+                        ROOT, broker, evidence.identifier(args.entry_id), evidence.identifier(args.list_id),
+                        evidence.amount(args.accept_quantity), evidence.amount(args.accept_free_btc),
+                    )
                 elif args.command == "reconcile":
                     reconcile(ROOT, broker)
                 else:
                     restore(ROOT, broker)
         print(json.dumps(status(ROOT), sort_keys=True))
         return 0
-    except (OSError, ValueError, RuntimeError, TypeError, KeyError, InvalidOperation, OverflowError):
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, InvalidOperation, OverflowError) as exc:
         result = status(ROOT)
         result["status"] = "BLOCKED_REVIEW_REQUIRED"
+        result["reason"] = str(exc) if isinstance(exc, (Blocked, evidence.EvidenceError)) else "UNVERIFIED"
         # Never include raw transport errors or private account binding.
         print(json.dumps(result, sort_keys=True))
         return 1
