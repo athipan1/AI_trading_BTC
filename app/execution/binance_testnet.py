@@ -469,6 +469,7 @@ class BinanceTestnetBroker:
 
         if recovery_client_id is not None and (
             not recovery_client_id.startswith("recovery-") or len(recovery_client_id) > 36
+            or not recovery_client_id.isascii()
             or not recovery_client_id.removeprefix("recovery-").isdigit()
             or rounded_quantity != requested_quantity
         ):
