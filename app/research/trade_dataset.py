@@ -85,6 +85,8 @@ class ResearchTradeDatasetProjection:
     @classmethod
     def _row_validation_failures(cls, item: dict[str, Any]) -> list[str]:
         failures: list[str] = []
+        if item.get("exit_reason") == "RECOVERY_SL_BREACH" or item.get("operator_recovery") is True:
+            failures.append("OPERATOR_RECOVERY_NOT_STRATEGY_EVIDENCE")
         if QuantPerformanceProjection._holding_seconds(item) is None:
             failures.append("INVALID_HOLDING_PERIOD")
         if QuantPerformanceProjection._float(item.get("entry_fill_price")) is None:
