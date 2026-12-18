@@ -371,6 +371,21 @@ class FuturesShortAutoTrader:
                 "diagnostic": diagnostic.to_dict(),
             }
 
+        # Avoid entry-only exchange calls while draining; final submission still takes the lock.
+        if self.maintenance_gate is not None:
+            mode = self.maintenance_gate.status()
+            if mode != "NORMAL":
+                if mode == "DRAIN":
+                    self.state_store.mark_candle_processed(candle_ms)
+                return {
+                    "event": "MAINTENANCE_ENTRY_BLOCKED",
+                    "strategy_id": self.strategy_id,
+                    "symbol": self.symbol,
+                    "timeframe": self.timeframe,
+                    "candle_ms": candle_ms,
+                    "maintenance_mode": mode,
+                }
+
         snapshot = self.broker.account_snapshot(self.symbol)
         equity = float(snapshot["margin_balance_usdt"])
         decision = self.risk_engine.evaluate_entry(signal, equity)

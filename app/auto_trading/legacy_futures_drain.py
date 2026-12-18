@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from app.auto_trading.exchange_readiness import amount, configured_brokers, coun
 from app.auto_trading.historical_orphan_integrity import read_positions
 from app.auto_trading.legacy_handoff import process_evidence
 from app.auto_trading.maintenance import ROOT, MaintenanceGate
+from app.auto_trading.runtime_adoption import adoption_status
 from app.execution.binance_futures_testnet import BinanceFuturesTestnetBroker
 from app.execution.spot_protection_recovery import read_state
 
@@ -101,8 +103,12 @@ def report(root: Path, broker: BinanceFuturesTestnetBroker | None) -> dict[str, 
             or process_evidence(root, Path("/proc"), "futures-short") != process
         ):
             return {**result, "reason": "OBSERVATION_CHANGED"}
+        adoption = adoption_status(root, path / "maintenance", Path("/proc"), "futures-short",
+                                   now=datetime.now(UTC))
         return {
             **result, **observed, "process": process,
+            "tracked_gate_adoption": adoption,
+            "entry_fence_scope": "TRACKED_ENGINE_ONLY" if adoption == "DRAIN_OBSERVED" else "UNVERIFIED",
             "requested_mode": MaintenanceGate(path / "maintenance").status(),
         }
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, InvalidOperation, RecursionError):
