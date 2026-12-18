@@ -12,6 +12,7 @@ from typing import Any
 from app.auto_trading.exchange_readiness import configured_brokers, observe
 from app.auto_trading.guarded_spot_recovery import status as spot_recovery_status
 from app.auto_trading.historical_orphan_integrity import inspect_positions
+from app.auto_trading.legacy_futures_drain import report as futures_drain_report
 from app.auto_trading.legacy_handoff import handoff_observation, inventory_review
 from app.auto_trading.maintenance import GATE_DIR, ROOT, MaintenanceGate, local_state
 from app.auto_trading.runtime_adoption import ENGINES, adoption_status, native_identity
@@ -178,6 +179,7 @@ def preflight(
         research_processes=research_process_scan(root),
         research_ownership=owner_report(MaintenanceGate(root / "state/research-maintenance"), root),
     )
+    result["futures_drain"] = futures_drain_report(root, futures)
     recovery = spot_recovery_status(root)
     result["spot_recovery"] = recovery
     if recovery["pending"] or recovery["stage"] == "UNVERIFIED":
