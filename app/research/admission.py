@@ -94,6 +94,12 @@ class ResearchAdmission(MaintenanceGate):
                 self._initialize()
                 with self._lock():
                     if self._read_mode() == "NORMAL" and runner_allowed(self):
+                        try:
+                            (self.directory.parent / "maintenance" / SPOT_RECOVERY_PENDING).lstat()
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            raise ValueError("Spot recovery pending")
                         fd = self._open_private(LEASE, os.O_RDWR)
                         try:
                             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
