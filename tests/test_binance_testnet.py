@@ -250,3 +250,24 @@ def test_exact_quantity_sell_closes_only_requested_tracked_lot() -> None:
         if urlparse(call[1]).path == "/api/v3/order" and call[2].get("side") == "SELL"
     ][0]
     assert Decimal(str(order_call[2]["quantity"])) == Decimal("0.0002")
+
+
+def test_recovery_sell_uses_exact_client_id_and_quantity() -> None:
+    fake = FakeSession()
+    broker = BinanceTestnetBroker("key", "secret", session=fake)
+    broker.place_market_sell_quantity("BTC/USDT", 0.00021, recovery_client_id="recovery-1829718")
+    orders = [call for call in fake.calls if urlparse(call[1]).path == "/api/v3/order"]
+    assert len(orders) == 1
+    assert orders[0][2]["newClientOrderId"] == "recovery-1829718"
+    assert Decimal(orders[0][2]["quantity"]) == Decimal("0.00021")
+
+
+@pytest.mark.parametrize("qty,client", [
+    (0.0002101, "recovery-1829718"), (0.00021, "invalid"), (0.00021, "recovery-๑"),
+])
+def test_recovery_sell_rejects_rounding_or_invalid_identity(qty: float, client: str) -> None:
+    fake = FakeSession()
+    broker = BinanceTestnetBroker("key", "secret", session=fake)
+    with pytest.raises(BinanceTestnetSafetyError):
+        broker.place_market_sell_quantity("BTC/USDT", qty, recovery_client_id=client)
+    assert not any(urlparse(call[1]).path == "/api/v3/order" for call in fake.calls)
