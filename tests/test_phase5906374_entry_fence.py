@@ -6,6 +6,7 @@ import pytest
 
 from app.auto_trading.futures_short_engine import FuturesShortAutoTrader
 from app.auto_trading.maintenance import MaintenanceGate
+from app.auto_trading.state_store import AutoTradeStateStore
 from app.models import TradeAction
 
 
@@ -18,7 +19,7 @@ def trader_fixture(tmp_path: Path) -> FuturesShortAutoTrader:
     strategy.min_candles = 1
     strategy.strategy_id = "triple_ema_short"
     strategy.analyze_with_diagnostic.return_value = (SimpleNamespace(action=TradeAction.SHORT), Mock())
-    state = Mock()
+    state = Mock(spec=AutoTradeStateStore)
     state.last_processed_candle_ms.return_value = 0
     positions = Mock()
     positions.active_positions.return_value = []
