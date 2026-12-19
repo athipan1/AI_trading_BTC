@@ -1,6 +1,7 @@
 """Fail-closed synthetic isolation and APK provenance regressions."""
 
 import errno
+import re
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -77,12 +78,34 @@ def test_missing_security_markers_rejected(tmp_path):
         apkcheck.verify(apk, BADGING, SOURCE, COMMIT)
 
 
+def has_os_payload_read(source: str) -> bool:
+    # Match the actual payload-reading calls, not metadata-only Os.readlink().
+    return re.search(r"\bOs\s*\.\s*(?:read|pread|readv|preadv)\s*\(", source) is not None
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ('Os.readlink("/proc/self/ns/mnt")', False),
+        ("Os.read(fd, buffer, 0, size)", True),
+        ("Os . read (fd, buffer, 0, size)", True),
+        ("Os.pread(fd, buffer, 0, size, 0)", True),
+        ("Os.readv(fd, buffers, offsets, counts)", True),
+        ("Os.preadv(fd, buffers, offsets, counts, 0)", True),
+        ("android.system.Os.read(fd, buffer, 0, size)", True),
+    ],
+)
+def test_payload_read_detector_distinguishes_metadata(source, expected):
+    assert has_os_payload_read(source) is expected
+
+
 def test_android_probe_and_ui_still_fail_closed():
     root = ROOT / "deploy/android_gateway/app/src/main"
     probe = next(root.rglob("IsolationProbe.kt")).read_text()
     ui = next(root.rglob("MainActivity.kt")).read_text()
     vault = next(root.rglob("CanaryVault.kt")).read_text()
-    assert "Os.open" in probe and "Os.read" not in probe
+    assert "Os.open" in probe
+    assert not has_os_payload_read(probe)
     assert "O_NOFOLLOW" in probe
     assert "OsConstants.EACCES" in probe and "OsConstants.EPERM" in probe
     assert "ProbeResult.UNVERIFIED" in probe
