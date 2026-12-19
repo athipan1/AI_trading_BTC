@@ -62,7 +62,7 @@ internal object IsolationProbe {
     private fun ownerEvidence(path: String, roundTrip: Boolean): String = try {
         val s = Os.lstat(path)
         val regular = OsConstants.S_ISREG(s.st_mode)
-        val privateMode = s.st_mode and 63 == 0
+        val privateMode = (s.st_mode and 63) == 0
         val valid = roundTrip && regular && privateMode && s.st_uid == Process.myUid() &&
             s.st_size == 60L && s.st_nlink == 1L
         if (valid) "VERIFIED(uid=${s.st_uid},bytes=${s.st_size})" else "UNVERIFIED"
@@ -77,7 +77,7 @@ internal object IsolationProbe {
                 val parts = line.split(" - ", limit = 2)
                 val path = parts.getOrNull(0)?.split(' ')?.getOrNull(4)
                 val fs = parts.getOrNull(1)?.substringBefore(' ')
-                if (path in allowed && fs != null && fs.matches(Regex("[a-zA-Z0-9_.-]+"))) "$path:$fs" else null
+                if (path != null && path in allowed && fs != null && fs.matches(Regex("[a-zA-Z0-9_.-]+"))) "$path:$fs" else null
             }.take(16).toList().joinToString("; ").ifEmpty { "NO_MATCH" }
         }
     } catch (_: Exception) { "UNVERIFIED" }
