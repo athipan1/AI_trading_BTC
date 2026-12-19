@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "CredentialGatewayPrototype"
-include(":app")
+include(":app", ":probe")
