@@ -35,6 +35,8 @@ jobs:
           apk=deploy/android_gateway/app/build/outputs/apk/release/app-release-unsigned.apk
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions "$apk" > permissions.txt
           if grep -E 'uses-permission' permissions.txt; then exit 1; fi
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > badging.txt
+          if grep -q "^application-debuggable" badging.txt; then exit 1; fi
           sha256sum "$apk" > apk.sha256
       - uses: actions/upload-artifact@v4
         with:
