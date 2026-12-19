@@ -9,9 +9,11 @@ android {
         applicationId = "org.aitrading.gateway.prototype"
         minSdk = 23
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4-prototype"
+        versionCode = 5
+        versionName = "0.5-prototype"
     }
+    sourceSets.getByName("main").java.srcDir("../shared/src/main/java")
+    sourceSets.getByName("test").java.srcDir("../shared/src/test/java")
     buildTypes {
         release {
             isMinifyEnabled = false
