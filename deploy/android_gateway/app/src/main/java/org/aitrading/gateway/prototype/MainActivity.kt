@@ -5,32 +5,41 @@ import android.os.Bundle
 import android.os.Build
 import android.os.Process
 import android.widget.TextView
-import android.text.method.ScrollingMovementMethod
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import org.aitrading.gateway.synthetic.ChallengePanel
+import org.aitrading.gateway.synthetic.Role
 import android.view.WindowInsets
 
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val view = TextView(this).apply {
+        val parent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(32, 64, 32, 32)
-            movementMethod = ScrollingMovementMethod()
+            isSaveFromParentEnabled = false
+        }
+        val view = TextView(this).apply {
             text = "Synthetic prototype: checking local canary"
         }
-        view.setOnApplyWindowInsetsListener { v, insets ->
+        parent.addView(view)
+        val scroll = ScrollView(this).apply { addView(parent) }
+        scroll.setOnApplyWindowInsetsListener { _, insets ->
             if (Build.VERSION.SDK_INT >= 30) {
                 val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                v.setPadding(32 + safe.left, 32 + safe.top, 32 + safe.right, 32 + safe.bottom)
+                parent.setPadding(32 + safe.left, 32 + safe.top, 32 + safe.right, 32 + safe.bottom)
             }
             insets
         }
-        setContentView(view)
-        view.requestApplyInsets()
+        setContentView(scroll)
+        scroll.requestApplyInsets()
+        ChallengePanel.attach(this, parent, Role.GATEWAY)
         // No intent extras, deep links, credential input or exported service.
         Thread {
             val vault = CanaryVault.evaluate(applicationContext)
             val isolation = IsolationProbe.collect(applicationContext, vault.roundTrip)
             val protocol = SyntheticSession.selfTest()
-            val report = "BTC Security Gateway 0.4-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\nSDK: ${Build.VERSION.SDK_INT}" +
+            val report = "BTC Security Gateway 0.5-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\nSDK: ${Build.VERSION.SDK_INT}" +
                 "\nKeystore round trip: ${if (vault.roundTrip) "PASS" else "FAILED"}\n" +
                 "Synthetic protocol: ${if (protocol) "PASS" else "FAILED"}\n" +
                 "Tampered ciphertext: ${if (vault.tamperRejected) "REJECTED" else "FAILED"}\n" +
