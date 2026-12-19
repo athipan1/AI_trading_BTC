@@ -25,10 +25,11 @@ class MainActivity : Activity() {
         view.requestApplyInsets()
         // No intent extras, deep links, credential input or exported service.
         Thread {
-            val passed = CanaryVault.selfTest(applicationContext)
+            val vault = CanaryVault.evaluate(applicationContext)
+            val isolation = IsolationProbe.termuxCanary()
             val protocol = SyntheticSession.selfTest()
-            val report = "Synthetic prototype only\nUID: ${Process.myUid()}\nSDK: ${Build.VERSION.SDK_INT}" +
-                "\nKeystore round trip: ${if (passed) "PASS" else "FAILED"}\n" +
+            val report = "BTC Security Gateway 0.3-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\nSDK: ${Build.VERSION.SDK_INT}" +
+                "\nKeystore round trip: ${if (vault.roundTrip) "PASS" else "FAILED"}\n" +
                 "Synthetic protocol: ${if (protocol) "PASS" else "FAILED"}\n" +
                 "Independent UID: UNVERIFIED\nDeployment: BLOCKED\nNo network or trading"
             runOnUiThread { if (!isFinishing && !isDestroyed) view.text = report }
