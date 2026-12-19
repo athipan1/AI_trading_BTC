@@ -52,6 +52,7 @@ def test_challenge_only_input_and_no_authority():
     panel = next(ROOT.rglob("ChallengePanel.kt")).read_text()
     assert "ChallengeToken.decode(token, role.peer)" in panel
     assert "input.text.clear()" in panel
+    assert "ChallengeToken.acceptsInput(candidate, role.peer)" in panel
     assert "isSaveEnabled = false" in panel
     challenge = next(ROOT.rglob("KeystoreChallenge.kt")).read_text()
     assert "store.getKey(role.peer.ownerAlias, null) == null" in challenge
@@ -72,6 +73,8 @@ def test_v5_apk_roles_and_markers(tmp_path, kind, package):
     source = 'versionCode = 5\nversionName = "0.5-prototype"'
     badging = f"package: name='{package}' versionCode='5' versionName='0.5-prototype'"
     markers = apkcheck.MARKERS + apkcheck.NAMESPACE_MARKERS + apkcheck.CHALLENGE_MARKERS
+    if kind == "probe":
+        markers = apkcheck.CHALLENGE_MARKERS + (b"Deployment: BLOCKED", b"Cross-UID Keystore: UNVERIFIED")
     with ZipFile(apk, "w") as archive:
         archive.writestr("classes.dex", b"\x00".join(apkcheck.MARKERS + apkcheck.NAMESPACE_MARKERS))
     with pytest.raises(ValueError):
