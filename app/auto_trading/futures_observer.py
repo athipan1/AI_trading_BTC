@@ -15,7 +15,12 @@ from app.auto_trading.futures_fence import RECORD as INTENT
 from app.auto_trading.futures_fence import account_exposure, digest
 from app.auto_trading.futures_isolation import PREFIXES, credentials
 from app.auto_trading.maintenance import ROOT, MaintenanceGate
-from app.auto_trading.offline_handoff import atomic_json, lifecycle_lock, read_private_json, require_no_pending
+from app.auto_trading.offline_handoff import (
+    atomic_json,
+    lifecycle_lock,
+    read_private_json,
+    require_no_pending,
+)
 from app.execution.binance_futures_testnet import BinanceFuturesTestnetBroker
 from app.execution.futures_algo_contract import credential_binding
 
@@ -67,7 +72,10 @@ def run(root: Path, env: Mapping[str, str], command: str) -> dict[str, Any]:
             }
             if command == "review":
                 record = read_private_json(directory, RECORD)
-                if any(record.get(k) != v for k, v in binding.items()) or not fresh(record, datetime.now(UTC)):
+                if (
+                    any(record.get(k) != v for k, v in binding.items())
+                    or not fresh(record, datetime.now(UTC))
+                ):
                     return {**result, "reason": "BOOTSTRAP_STALE_OR_CHANGED"}
             started = datetime.now(UTC)
             snapshots = [account_exposure(broker) for broker in (legacy, observer, observer, legacy)]
