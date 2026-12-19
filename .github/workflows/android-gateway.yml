@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   android-apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -21,7 +21,11 @@ jobs:
         with:
           gradle-version: '8.13'
       - name: Install SDK
-        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+        run: |
+          set -eu
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
       - name: Test and build unsigned release
         working-directory: deploy/android_gateway
         run: gradle --no-daemon testReleaseUnitTest assembleRelease
