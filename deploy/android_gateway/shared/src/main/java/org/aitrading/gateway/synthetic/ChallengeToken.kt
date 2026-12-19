@@ -32,6 +32,9 @@ internal object ChallengeToken {
         return ByteArray(blobSize) { body.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }
 
+    // Paste-only input: accept a complete peer token or an empty field.
+    fun acceptsInput(token: String, expected: Role): Boolean = token.isEmpty() || decode(token, expected) != null
+
     fun fingerprint(token: String): String = hex(
         MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.US_ASCII))
     )
