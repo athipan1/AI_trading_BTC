@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.Build
 import android.os.Process
 import android.widget.TextView
+import android.view.WindowInsets
 
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -13,12 +14,22 @@ class MainActivity : Activity() {
             setPadding(32, 64, 32, 32)
             text = "Synthetic prototype: checking local canary"
         }
+        view.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(32 + safe.left, 32 + safe.top, 32 + safe.right, 32 + safe.bottom)
+            }
+            insets
+        }
         setContentView(view)
+        view.requestApplyInsets()
         // No intent extras, deep links, credential input or exported service.
         Thread {
             val passed = CanaryVault.selfTest(applicationContext)
+            val protocol = SyntheticSession.selfTest()
             val report = "Synthetic prototype only\nUID: ${Process.myUid()}\nSDK: ${Build.VERSION.SDK_INT}" +
                 "\nKeystore round trip: ${if (passed) "PASS" else "FAILED"}\n" +
+                "Synthetic protocol: ${if (protocol) "PASS" else "FAILED"}\n" +
                 "Independent UID: UNVERIFIED\nDeployment: BLOCKED\nNo network or trading"
             runOnUiThread { if (!isFinishing && !isDestroyed) view.text = report }
         }.start()
