@@ -7,7 +7,7 @@ import re
 import stat
 from pathlib import Path
 
-from android_gateway_canary import MARKER, TERMUX_HOME, local_marker
+from scripts.android_gateway_canary import MARKER, PAYLOAD, TERMUX_HOME, local_marker
 
 ROOTS = (Path("/data/data"), Path("/data/user/0"))
 PEER = "org.aitrading.gateway.prototype"
@@ -53,8 +53,6 @@ def owner_alias(path: Path) -> dict:
 
 def local_marker_read_only(path: Path) -> bool:
     # Open only our own fixed synthetic marker, never create an alias file.
-    from android_gateway_canary import PAYLOAD
-
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
