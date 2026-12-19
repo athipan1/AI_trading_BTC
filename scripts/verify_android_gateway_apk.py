@@ -9,6 +9,8 @@ from zipfile import ZipFile
 PACKAGE = "org.aitrading.gateway.prototype"
 MARKERS = (b"Synthetic protocol:", b"Cross-UID open probe:", b"Deployment: BLOCKED",
            b"Tampered ciphertext:", b"Keystore key export:")
+NAMESPACE_MARKERS = (b"Owner canary:", b"Owner path:", b"Owner aliases:", b"Negative control:",
+                     b"Alternate probe:", b"Peer roots:", b"Mount namespace:", b"Cross-UID Keystore:")
 
 
 def verify(apk: Path, badging: str, source: str, commit: str) -> dict:
@@ -26,7 +28,8 @@ def verify(apk: Path, badging: str, source: str, commit: str) -> dict:
         raise ValueError("APK package/version does not match source")
     with ZipFile(apk) as archive:
         dex = [archive.read(n) for n in archive.namelist() if re.fullmatch(r"classes\d*\.dex", n)]
-    if not dex or not all(any(marker in item for item in dex) for marker in MARKERS):
+    markers = MARKERS + NAMESPACE_MARKERS if int(code[0]) >= 4 else MARKERS
+    if not dex or not all(any(marker in item for item in dex) for marker in markers):
         raise ValueError("Missing APK security report markers")
     return {
         "package": PACKAGE, "version_code": int(code[0]), "version_name": name[0],
