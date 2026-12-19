@@ -42,11 +42,13 @@ signature, or UID evidence differs. Do not enable root or relax permissions.
    No key is exported: the token contains a random 12-byte IV and authenticated
    ciphertext of a random 32-byte canary plus its tag. Role is bound by AAD.
    No automatic clipboard access, intent payload, file transfer or network is
-   implemented. The input accepts only the bounded synthetic token format;
+   implemented. The paste-only input accepts a complete token for the opposite role or an empty field;
    do not paste credentials. Input is cleared and view-state saving disabled.
 4. Match the entire Received SHA-256 to the exact source SHA-256 displayed on
    the sender before accepting AUTH_TAG_REJECTED. Source must have passed its
-   local decryption. Repeat in the opposite direction with the other token.
+   local decryption. Verification also rechecks both local round trips and peer
+   exclusive alias absence without creating any keys. Repeat in the opposite
+   direction with the other token.
    Do not rotate/recreate keys or reopen an app between recording its token and
    comparing its source fingerprint; if it regenerates a token, repeat that
    direction with the fresh token. A malformed token, own-role token, missing
