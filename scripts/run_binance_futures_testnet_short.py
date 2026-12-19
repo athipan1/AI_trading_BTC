@@ -5,6 +5,7 @@ import json
 import os
 import time
 
+from app.auto_trading.futures_isolation import launch_allowed
 from app.auto_trading.futures_short_engine import FuturesShortAutoTrader
 from app.auto_trading.maintenance import GATE_DIR, MaintenanceGate
 from app.auto_trading.runtime_adoption import publish_adoption
@@ -124,6 +125,8 @@ def main() -> None:
 
 @singleton("futures-short")
 def _run(args: argparse.Namespace, interval_seconds: int) -> None:
+    if not launch_allowed(GATE_DIR):
+        raise SystemExit("Futures launch inhibited: retirement intent or gate unavailable")
     trader = build_trader(args)
     event_journal = Hermes3DEventJournal(args.event_journal)
     trade_path = TradePathObserver(trader.position_store)
