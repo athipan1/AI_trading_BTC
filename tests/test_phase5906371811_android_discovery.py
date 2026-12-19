@@ -25,7 +25,9 @@ def test_denied_diagnostic_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_pm_fixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    runner = Mock(return_value=subprocess.CompletedProcess([], 0, "feature:android.software.managed_users", ""))
+    runner = Mock(return_value=subprocess.CompletedProcess(
+        [], 0, "feature:android.software.managed_users", "",
+    ))
     monkeypatch.setattr(boundary.subprocess, "run", runner)
     monkeypatch.setenv("BINANCE_FUTURES_OBSERVER_API_SECRET", "secret")
     monkeypatch.setenv("ANDROID_ROOT", "/untrusted")
