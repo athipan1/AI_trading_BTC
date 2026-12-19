@@ -28,17 +28,23 @@ jobs:
           "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
       - name: Test and build unsigned release
         working-directory: deploy/android_gateway
-        run: gradle --no-daemon clean testReleaseUnitTest assembleRelease
-      - name: Inspect APK permissions
+        run: gradle --no-daemon clean :app:testReleaseUnitTest :probe:testReleaseUnitTest :app:assembleRelease :probe:assembleRelease
+      - name: Inspect both APKs
         run: |
           set -eu
-          apk=deploy/android_gateway/app/build/outputs/apk/release/app-release-unsigned.apk
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions "$apk" > permissions.txt
-          if grep -E 'uses-permission' permissions.txt; then exit 1; fi
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > badging.txt
-          if grep -q "^application-debuggable" badging.txt; then exit 1; fi
-          sha256sum "$apk" > apk.sha256
-      - name: Verify APK version and build provenance
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          for module in app probe; do
+            apk="deploy/android_gateway/$module/build/outputs/apk/release/$module-release-unsigned.apk"
+            "$aapt" dump permissions "$apk" > "$module-permissions.txt"
+            if grep -E 'uses-permission' "$module-permissions.txt"; then exit 1; fi
+            "$aapt" dump badging "$apk" > "$module-badging.txt"
+            if grep -q "^application-debuggable" "$module-badging.txt"; then exit 1; fi
+            "$aapt" dump xmltree "$apk" AndroidManifest.xml > "$module-manifest.txt"
+            if grep -E 'A: android:sharedUserId|E: (service|receiver|provider)( |$)' "$module-manifest.txt"; then exit 1; fi
+          done
+          sha256sum deploy/android_gateway/app/build/outputs/apk/release/app-release-unsigned.apk \
+            deploy/android_gateway/probe/build/outputs/apk/release/probe-release-unsigned.apk > apk.sha256
+      - name: Verify APK pair version and build provenance
         id: provenance
         run: |
           set -eu
@@ -46,17 +52,27 @@ jobs:
           test "$commit" = "$GITHUB_SHA"
           python3 scripts/verify_android_gateway_apk.py \
             --apk deploy/android_gateway/app/build/outputs/apk/release/app-release-unsigned.apk \
-            --badging badging.txt --source deploy/android_gateway/app/build.gradle.kts \
+            --badging app-badging.txt --source deploy/android_gateway/app/build.gradle.kts \
             --commit "$commit" --output apk-provenance.json
-          version="$(python3 -c 'import json; print(json.load(open("apk-provenance.json"))["version_name"])')"
-          echo "artifact=android-gateway-$version-$commit" >> "$GITHUB_OUTPUT"
+          python3 scripts/verify_android_gateway_apk.py --kind probe \
+            --apk deploy/android_gateway/probe/build/outputs/apk/release/probe-release-unsigned.apk \
+            --badging probe-badging.txt --source deploy/android_gateway/probe/build.gradle.kts \
+            --commit "$commit" --output probe-provenance.json
+          version="$(python3 -c 'import json; a=json.load(open("apk-provenance.json")); p=json.load(open("probe-provenance.json")); assert (a["version_code"], a["version_name"]) == (p["version_code"], p["version_name"]); print(a["version_name"])')"
+          echo "artifact=android-gateway-pair-$version-$commit" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.provenance.outputs.artifact }}
           path: |
             deploy/android_gateway/app/build/outputs/apk/release/app-release-unsigned.apk
+            deploy/android_gateway/probe/build/outputs/apk/release/probe-release-unsigned.apk
             apk.sha256
             apk-provenance.json
-            permissions.txt
-            badging.txt
+            probe-provenance.json
+            app-permissions.txt
+            app-badging.txt
+            app-manifest.txt
+            probe-permissions.txt
+            probe-badging.txt
+            probe-manifest.txt
           if-no-files-found: error
