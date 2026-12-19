@@ -59,12 +59,14 @@ internal object IsolationProbe {
         "UNVERIFIED"
     }
 
-    private fun ownerEvidence(path: String, roundTrip: Boolean): String = try {
+    private fun ownerEvidence(path: String, localPath: String, roundTrip: Boolean): String = try {
         val s = Os.lstat(path)
+        val local = Os.lstat(localPath)
         val regular = OsConstants.S_ISREG(s.st_mode)
         val privateMode = (s.st_mode and 63) == 0
         val valid = roundTrip && regular && privateMode && s.st_uid == Process.myUid() &&
-            s.st_size == 60L && s.st_nlink == 1L
+            s.st_size == 60L && s.st_nlink == 1L &&
+            s.st_dev == local.st_dev && s.st_ino == local.st_ino
         if (valid) "VERIFIED(uid=${s.st_uid},bytes=${s.st_size})" else "UNVERIFIED"
     } catch (_: Exception) {
         "UNVERIFIED"
@@ -90,9 +92,9 @@ internal object IsolationProbe {
         } catch (_: Exception) { "UNVERIFIED" }
         return NamespaceEvidence(
             local.absolutePath,
-            ownerEvidence(local.absolutePath, roundTrip),
+            ownerEvidence(local.absolutePath, local.absolutePath, roundTrip),
             roots.joinToString("; ") { root ->
-                ownerEvidence("$root/$gateway/no_backup/synthetic-canary.bin", roundTrip)
+                ownerEvidence("$root/$gateway/no_backup/synthetic-canary.bin", local.absolutePath, roundTrip)
             },
             openEvidence(negative.absolutePath).let { "${it.result}/${it.errno}" },
             openEvidence("${roots[0]}/$termux/$marker"),
