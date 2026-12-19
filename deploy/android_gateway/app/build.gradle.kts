@@ -9,8 +9,8 @@ android {
         applicationId = "org.aitrading.gateway.prototype"
         minSdk = 23
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3-prototype"
+        versionCode = 4
+        versionName = "0.4-prototype"
     }
     buildTypes {
         release {
