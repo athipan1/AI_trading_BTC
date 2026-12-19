@@ -16,7 +16,7 @@ def test_protocol_reuses_policy_without_external_transport() -> None:
 
 
 def test_ui_keeps_authority_blocked() -> None:
-    source = next(ROOT.rglob("MainActivity.kt")).read_text()
+    source = next((ROOT / "app").rglob("MainActivity.kt")).read_text()
     assert "SyntheticSession.selfTest()" in source
     assert "Deployment: BLOCKED" in source
     assert "Independent UID: UNVERIFIED" in source
