@@ -7,16 +7,21 @@ import android.util.AtomicFile
 import java.io.File
 import java.security.KeyStore
 import java.security.SecureRandom
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** No external input. Encrypt a fresh random synthetic canary, never a real credential. */
+internal data class VaultReport(val roundTrip: Boolean, val tamperRejected: Boolean, val nonExportable: Boolean)
+
 object CanaryVault {
     private const val alias = "btc-prototype-canary-v1"
+    fun selfTest(context: Context): Boolean = evaluate(context).roundTrip
+
     @Synchronized
-    fun selfTest(context: Context): Boolean {
+    internal fun evaluate(context: Context): VaultReport {
         return try {
             val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             val key = if (store.containsAlias(alias)) {
@@ -58,8 +63,20 @@ object CanaryVault {
                 check(stored.size == 60)
                 cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, stored.copyOfRange(0, 12)))
                 val recovered = cipher.doFinal(stored.copyOfRange(12, stored.size))
-                try { recovered.contentEquals(plain) } finally { recovered.fill(0) }
+                val roundTrip = try { recovered.contentEquals(plain) } finally { recovered.fill(0) }
+                val exported = key.encoded
+                val nonExportable = exported == null
+                exported?.fill(0)
+                // Mutate only an in-memory copy of the synthetic ciphertext.
+                val tampered = stored.copyOfRange(12, stored.size)
+                tampered[0] = (tampered[0].toInt() xor 1).toByte()
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, stored.copyOfRange(0, 12)))
+                val tamperRejected = try {
+                    cipher.doFinal(tampered).fill(0)
+                    false
+                } catch (_: AEADBadTagException) { true } finally { tampered.fill(0) }
+                VaultReport(roundTrip, tamperRejected, nonExportable)
             } finally { plain.fill(0) }
-        } catch (_: Exception) { false }
+        } catch (_: Exception) { VaultReport(false, false, false) }
     }
 }

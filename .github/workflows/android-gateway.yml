@@ -28,7 +28,7 @@ jobs:
           "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
       - name: Test and build unsigned release
         working-directory: deploy/android_gateway
-        run: gradle --no-daemon testReleaseUnitTest assembleRelease
+        run: gradle --no-daemon clean testReleaseUnitTest assembleRelease
       - name: Inspect APK permissions
         run: |
           set -eu
@@ -38,10 +38,25 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > badging.txt
           if grep -q "^application-debuggable" badging.txt; then exit 1; fi
           sha256sum "$apk" > apk.sha256
+      - name: Verify APK version and build provenance
+        id: provenance
+        run: |
+          set -eu
+          commit="$(git rev-parse HEAD)"
+          test "$commit" = "$GITHUB_SHA"
+          python3 scripts/verify_android_gateway_apk.py \
+            --apk deploy/android_gateway/app/build/outputs/apk/release/app-release-unsigned.apk \
+            --badging badging.txt --source deploy/android_gateway/app/build.gradle.kts \
+            --commit "$commit" --output apk-provenance.json
+          version="$(python3 -c 'import json; print(json.load(open("apk-provenance.json"))["version_name"])')"
+          echo "artifact=android-gateway-$version-$commit" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: android-gateway-unsigned-prototype
+          name: ${{ steps.provenance.outputs.artifact }}
           path: |
             deploy/android_gateway/app/build/outputs/apk/release/app-release-unsigned.apk
             apk.sha256
+            apk-provenance.json
+            permissions.txt
+            badging.txt
           if-no-files-found: error
