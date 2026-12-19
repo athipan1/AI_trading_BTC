@@ -13,7 +13,8 @@ def test_manifest_has_no_permissions_or_ipc() -> None:
     assert app is not None
     assert app.get(NS + "allowBackup") == "false"
     assert app.get(NS + "usesCleartextTraffic") == "false"
-    assert app.get(NS + "debuggable") == "false"
+    assert app.get(NS + "debuggable") is None
+    assert "isDebuggable = false" in (ROOT / "app/build.gradle.kts").read_text()
     assert [node.tag for node in app] == ["activity"]
     activity = app.find("activity")
     assert activity is not None
