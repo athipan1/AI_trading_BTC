@@ -18,6 +18,8 @@ def device(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, ...], str]:
     monkeypatch.setattr(boundary.os, "getuid", lambda: 10123)
     monkeypatch.setattr(boundary.os, "geteuid", lambda: 10123)
     monkeypatch.setattr(boundary, "query", lambda *args: values.get(args))
+    monkeypatch.setattr(boundary, "observe", lambda *args: boundary.Observation("OBSERVED", values.get(args)))
+    monkeypatch.setattr(boundary, "process_domain", lambda: "untrusted_app")
     return values
 
 
