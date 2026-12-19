@@ -40,11 +40,13 @@ def stat_evidence(path: Path) -> dict:
     return {"errno": "NONE", "uid": info.st_uid}
 
 
-def owner_alias(path: Path) -> dict:
+def owner_alias(path: Path, local: Path) -> dict:
     try:
         info = path.lstat()
+        original = local.lstat()
         valid = (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-                 and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1)
+                 and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
+                 and (info.st_dev, info.st_ino) == (original.st_dev, original.st_ino))
         return {"verified": valid and local_marker_read_only(path), "uid": info.st_uid,
                 "bytes": info.st_size}
     except OSError as exc:
@@ -100,7 +102,8 @@ def main() -> int:
             print(json.dumps(report, indent=2))
             return 1
         report["owner_path"] = str(MARKER)
-        report["owner_aliases"] = {str(root): owner_alias(root / LOCAL / TERMUX_CANARY) for root in ROOTS}
+        report["owner_aliases"] = {str(root): owner_alias(root / LOCAL / TERMUX_CANARY, MARKER)
+                                   for root in ROOTS}
         report["negative_control"] = open_evidence(TERMUX_HOME / ".namespace-negative-control-v4")
         report["peer_roots"] = {str(root): stat_evidence(root / PEER) for root in ROOTS}
         report["peer_canary"] = {str(root): open_evidence(root / PEER / CANARY) for root in ROOTS}
