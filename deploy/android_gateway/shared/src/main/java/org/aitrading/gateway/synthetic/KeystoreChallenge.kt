@@ -88,7 +88,15 @@ internal object KeystoreChallenge {
             // Read existing local synthetic key only; never create keys on verify.
             val key = store.getKey(sharedAlias, null) as? SecretKey
                 ?: return PeerEvidence("UNVERIFIED", fingerprint)
-            if (roundTrip(key, role) == null) return PeerEvidence("UNVERIFIED", fingerprint)
+            val owner = store.getKey(role.ownerAlias, null) as? SecretKey
+                ?: return PeerEvidence("UNVERIFIED", fingerprint)
+            if (store.containsAlias(role.peer.ownerAlias) ||
+                store.getKey(role.peer.ownerAlias, null) != null) {
+                return PeerEvidence("VISIBLE_UNEXPECTED", fingerprint)
+            }
+            if (roundTrip(owner, role) == null || roundTrip(key, role) == null) {
+                return PeerEvidence("UNVERIFIED", fingerprint)
+            }
             val result = try {
                 decrypt(key, role.peer, blob).fill(0)
                 "DECRYPTED_UNEXPECTED"
