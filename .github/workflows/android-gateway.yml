@@ -1,0 +1,47 @@
+name: Android Gateway Prototype
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  android-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Install SDK
+        run: |
+          set -eu
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Test and build unsigned release
+        working-directory: deploy/android_gateway
+        run: gradle --no-daemon testReleaseUnitTest assembleRelease
+      - name: Inspect APK permissions
+        run: |
+          set -eu
+          apk=deploy/android_gateway/app/build/outputs/apk/release/app-release-unsigned.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions "$apk" > permissions.txt
+          if grep -E 'uses-permission' permissions.txt; then exit 1; fi
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > badging.txt
+          if grep -q "^application-debuggable" badging.txt; then exit 1; fi
+          sha256sum "$apk" > apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-gateway-unsigned-prototype
+          path: |
+            deploy/android_gateway/app/build/outputs/apk/release/app-release-unsigned.apk
+            apk.sha256
+          if-no-files-found: error
