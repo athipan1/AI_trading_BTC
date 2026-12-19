@@ -26,7 +26,17 @@ internal object ChallengePanel {
             hint = "Paste peer BTC-KS5 synthetic token only"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
                 InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-            filters = arrayOf(InputFilter.LengthFilter(160))
+            filters = arrayOf(InputFilter { source, start, end, dest, dstart, dend ->
+                val size = dest.length - (dend - dstart) + (end - start)
+                if (size != 0 && size != ChallengeToken.tokenSize) {
+                    dest.subSequence(dstart, dend)
+                } else {
+                    val candidate = dest.substring(0, dstart) +
+                        source.subSequence(start, end) + dest.substring(dend)
+                    if (ChallengeToken.acceptsInput(candidate, role.peer)) null
+                    else dest.subSequence(dstart, dend)
+                }
+            })
             isSaveEnabled = false
             if (Build.VERSION.SDK_INT >= 26) {
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
