@@ -13,21 +13,27 @@ NS = "{http://schemas.android.com/apk/res/android}"
 
 
 @pytest.mark.parametrize("module", ["app", "probe"])
-def test_only_launcher_no_permissions_or_shared_uid(module):
+def test_only_expected_components_no_permissions_or_shared_uid(module):
     manifest = ElementTree.parse(ROOT / module / "src/main/AndroidManifest.xml").getroot()
     assert manifest.get(NS + "sharedUserId") is None
-    if module == "app":
-        assert [child.tag for child in manifest] == ["queries", "application"]
-        queries = manifest.find("queries")
-        assert queries is not None
-        assert [(node.tag, node.get(NS + "name")) for node in queries] == [("package", "com.termux")]
-    else:
-        assert [child.tag for child in manifest] == ["application"]
+    assert [child.tag for child in manifest] == ["queries", "application"]
+    queries = manifest.find("queries")
+    assert queries is not None
+    peer = apkcheck.PROBE_PACKAGE if module == "app" else apkcheck.PACKAGE
+    assert [(node.tag, node.get(NS + "name")) for node in queries] == [("package", peer)]
     app = manifest.find("application")
     assert app is not None
     assert app.get(NS + "allowBackup") == "false"
     assert app.get(NS + "usesCleartextTraffic") == "false"
-    assert [child.tag for child in app] == ["activity"]
+    assert [child.tag for child in app] == (["service", "activity"] if module == "app" else ["activity"])
+    if module == "app":
+        service = app.find("service")
+        assert service is not None
+        assert service.attrib == {
+            NS + "name": "org.aitrading.gateway.prototype.SyntheticBinderService",
+            NS + "exported": "true",
+        }
+        assert not list(service)
     activity = app.find("activity")
     assert activity is not None
     assert activity.get(NS + "exported") == "true"
@@ -40,7 +46,7 @@ def test_distinct_packages_and_shared_sources():
         config = (ROOT / module / "build.gradle.kts").read_text()
         assert f'applicationId = "{package}"' in config
         assert "isDebuggable = false" in config
-        assert "versionCode = 6" in config
+        assert "versionCode = 7" in config
         assert "../shared/src/main/java" in config
     assert apkcheck.PACKAGE != apkcheck.PROBE_PACKAGE
 
@@ -51,8 +57,10 @@ def test_challenge_only_input_and_no_authority():
     for path in sources:
         code = path.read_text()
         for forbidden in ("java.net", "okhttp", "HttpURLConnection", "getIntent(", "getStringExtra",
-                          "ClipboardManager", "android.content.Intent", "System.getenv"):
+                          "ClipboardManager", "System.getenv"):
             assert forbidden not in code
+        if path.name not in ("SyntheticBinderService.kt", "BinderClientPanel.kt"):
+            assert "android.content.Intent" not in code
         if path.name != "ChallengePanel.kt":
             assert "EditText" not in code
     panel = next(ROOT.rglob("ChallengePanel.kt")).read_text()
