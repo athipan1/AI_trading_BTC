@@ -16,7 +16,10 @@ PAIR = f"BTC-LS6:{SID.hex()}:10453:10400:{KEY.hex()}"
 
 def test_cross_language_known_answer():
     raw = wire.request(KEY, SID, 1, NONCE)
-    assert raw.hex() == "0000000000000001101112131415161718191a1b1c1d1e1f012fd57f279ac2126395a4a3d8f743c2de0dc383629e8ed00dffa2d58ffca95f13"
+    assert raw.hex() == (
+        "0000000000000001101112131415161718191a1b1c1d1e1f01"
+        "2fd57f279ac2126395a4a3d8f743c2de0dc383629e8ed00dffa2d58ffca95f13"
+    )
     response = bytes.fromhex("01f5ba66aaf81224e831a66949963cacb536742c24e3a7669992475406f6d126dc")
     assert wire.verify_response(KEY, SID, raw, response)
     assert not wire.verify_response(KEY, SID, wire.request(KEY, SID, 2, NONCE), response)
