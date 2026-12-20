@@ -6,8 +6,8 @@ ROOT = Path(__file__).resolve().parents[1] / "deploy/android_gateway"
 
 def test_version_pair():
     for module in ("app", "probe"):
-        assert "versionCode = 13" in (ROOT / module / "build.gradle.kts").read_text()
-        assert "0.13-prototype" in next((ROOT / module).rglob("MainActivity.kt")).read_text()
+        assert "versionCode = 14" in (ROOT / module / "build.gradle.kts").read_text()
+        assert "0.14-prototype" in next((ROOT / module).rglob("MainActivity.kt")).read_text()
 
 
 def test_terminal_cleanup_and_generation():
