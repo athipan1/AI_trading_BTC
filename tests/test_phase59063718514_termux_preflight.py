@@ -1,4 +1,5 @@
 import pytest
+
 from scripts.termux_gateway_preflight import assess
 
 PREFIX = "/data/data/com.termux/files/usr"
