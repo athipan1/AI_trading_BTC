@@ -47,7 +47,7 @@ class MainActivity : Activity() {
             val vault = CanaryVault.evaluate(applicationContext)
             val isolation = IsolationProbe.collect(applicationContext, vault.roundTrip)
             val protocol = SyntheticSession.selfTest()
-            val report = "BTC Security Gateway 0.7-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\nSDK: ${Build.VERSION.SDK_INT}" +
+            val report = "BTC Security Gateway 0.8-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\nSDK: ${Build.VERSION.SDK_INT}" +
                 "\nKeystore round trip: ${if (vault.roundTrip) "PASS" else "FAILED"}\n" +
                 "Synthetic protocol: ${if (protocol) "PASS" else "FAILED"}\n" +
                 "Tampered ciphertext: ${if (vault.tamperRejected) "REJECTED" else "FAILED"}\n" +
