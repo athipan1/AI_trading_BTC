@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 SERVICE = "org.aitrading.gateway.prototype.SyntheticBinderService"
+PRIVATE = "org.aitrading.gateway.prototype.TermuxDiagnosticService"
 
 
 def verify(module: str, tree: str) -> None:
@@ -17,9 +18,10 @@ def verify(module: str, tree: str) -> None:
         for index, line in enumerate(lines)
         if (match := re.match(r"\s*E: (activity|service)(?: |$)", line))
     ]
-    expected = ["activity", "service"] if module == "app" else ["activity"]
+    expected = ["activity", "service", "service"] if module == "app" else ["activity"]
     if sorted(kind for _, kind, _ in components) != expected:
         raise ValueError("Unexpected component count")
+    remaining = {SERVICE: "0xffffffff", PRIVATE: "0x0"} if module == "app" else {}
     for index, kind, indent in components:
         if kind != "service":
             continue
@@ -31,12 +33,18 @@ def verify(module: str, tree: str) -> None:
         attributes = [line for line in block if line.startswith("A: ")]
         if len(block) != 2 or len(attributes) != 2:
             raise ValueError("Unexpected service attributes or children")
-        if not any(re.match(r'A: android:name(?:\([^)]*\))?="' + re.escape(SERVICE) + r'"(?: |$)', x)
+        names = [name for name in remaining if any(
+            re.match(r'A: android:name(?:\([^)]*\))?="' + re.escape(name) + r'"(?: |$)', x)
+            for x in attributes
+        )]
+        if len(names) != 1:
+            raise ValueError("Wrong or duplicate Binder service")
+        flag = remaining.pop(names[0])
+        if not any(re.match(r'A: android:exported(?:\([^)]*\))?=\(type 0x12\)' + flag + r'(?: |$)', x)
                    for x in attributes):
-            raise ValueError("Wrong Binder service")
-        if not any(re.match(r'A: android:exported(?:\([^)]*\))?=\(type 0x12\)0xffffffff(?: |$)', x)
-                   for x in attributes):
-            raise ValueError("Missing explicit exported flag")
+            raise ValueError("Wrong explicit exported flag")
+    if remaining:
+        raise ValueError("Missing Binder service")
 
 
 if __name__ == "__main__":

@@ -47,7 +47,7 @@ class MainActivity : Activity() {
             val vault = CanaryVault.evaluate(applicationContext)
             val isolation = IsolationProbe.collect(applicationContext, vault.roundTrip)
             val protocol = SyntheticSession.selfTest()
-            val report = "BTC Security Gateway 0.9-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\nSDK: ${Build.VERSION.SDK_INT}" +
+            val report = "BTC Security Gateway 0.10-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\nSDK: ${Build.VERSION.SDK_INT}" +
                 "\nKeystore round trip: ${if (vault.roundTrip) "PASS" else "FAILED"}\n" +
                 "Synthetic protocol: ${if (protocol) "PASS" else "FAILED"}\n" +
                 "Tampered ciphertext: ${if (vault.tamperRejected) "REJECTED" else "FAILED"}\n" +
@@ -63,7 +63,8 @@ class MainActivity : Activity() {
                 "Selected mounts: ${isolation.mounts}\n" +
                 "Cross-UID Keystore: UNVERIFIED\n" +
                 "Independent UID: UNVERIFIED\nDeployment: BLOCKED\nUnix socket: RETIRED (EACCES)\nNative Binder prototype; no internet or trading"
-            runOnUiThread { if (!isFinishing && !isDestroyed) view.text = report }
+            val identity = TermuxIdentityDiagnostic.report(applicationContext)
+            runOnUiThread { if (!isFinishing && !isDestroyed) view.text = report + "\n\n" + identity }
         }.start()
     }
 }

@@ -14,7 +14,10 @@ E: manifest (line=1)
     E: service (line=3)
       A: android:name(0x01010003)="org.aitrading.gateway.prototype.SyntheticBinderService" (Raw: "x")
       A: android:exported(0x01010010)=(type 0x12)0xffffffff
-    E: activity (line=4)
+    E: service (line=4)
+      A: android:name(0x01010003)="org.aitrading.gateway.prototype.TermuxDiagnosticService"
+      A: android:exported(0x01010010)=(type 0x12)0x0
+    E: activity (line=5)
       A: android:name(0x01010003)="example"
 """.strip()
 
@@ -29,6 +32,8 @@ def test_merged_manifest_exact_service():
 
 @pytest.mark.parametrize("tree", [
     TREE.replace("SyntheticBinderService", "OtherService"),
+    TREE.replace("0x0\n", "0xffffffff\n"),
+    TREE.replace("TermuxDiagnosticService", "SyntheticBinderService"),
     TREE.replace("0xffffffff", "0x0"),
     TREE.replace("    E: activity", "    E: receiver\n    E: activity"),
     TREE.replace("    E: activity", "    E: service\n    E: activity"),
