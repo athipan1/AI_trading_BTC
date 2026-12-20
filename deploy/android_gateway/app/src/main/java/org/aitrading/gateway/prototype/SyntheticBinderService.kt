@@ -25,7 +25,7 @@ internal object NativeBinderGate {
     private var report = "Binder IPC: STOPPED"
     private var generation = 0L
     private var diagnostic = "NONE"
-
+    
     @Synchronized fun diagnostic(reason: String) { diagnostic = reason }
 
     @Synchronized fun arm(context: Context, peer: PinnedPeer): Boolean {
@@ -40,6 +40,7 @@ internal object NativeBinderGate {
         secret = key
         session = LocalTransportSession(sid, key, SystemClock::elapsedRealtime, peer.uid, BinderWire.domain)
         issued = false
+        diagnostic = "NONE"
         report = "Binder IPC: ARMED\nApproved Probe UID: ${peer.uid}"
         val epoch = generation
         timer.postDelayed({ expire(epoch) }, BinderWire.lifetimeMs)
@@ -56,14 +57,21 @@ internal object NativeBinderGate {
         session?.close()
         secret?.fill(0)
         secret = null
+        id?.fill(0)
         id = null
         session = null
         pin = null
         issued = false
-        if (wasArmed) report += "\nBinder IPC end: $reason"
+        if (wasArmed) {
+            report = report.replaceFirst("Binder IPC: ARMED", "Binder IPC: $reason")
+            report += "\nBinder IPC end: $reason"
+        }
     }
 
-    @Synchronized fun status(): String = report + "\nBinder diagnostic: $diagnostic\nDeployment: BLOCKED"
+    @Synchronized fun status(): String {
+        if (session?.let { it.remaining() <= 0 } == true) stop("EXPIRED")
+        return report + "\nBinder diagnostic: $diagnostic\nDeployment: BLOCKED"
+    }
 
     @Synchronized fun call(context: Context, uid: Int, code: Int, data: Parcel): ByteArray? {
         val active = session ?: run { diagnostic = "NOT_ARMED"; return null }
@@ -91,6 +99,7 @@ internal object NativeBinderGate {
                 if (value !in 0..255) {
                     active.receive(byteArrayOf())
                     report += "\nAttempt ${active.attempts}: FRAME_DENIED"
+                    if (!active.available()) stop("EXHAUSTED")
                     return null
                 }
                 bytes[index] = value.toByte()
@@ -100,8 +109,7 @@ internal object NativeBinderGate {
         val response = active.receive(raw)
         report += "\nAttempt ${active.attempts}: ${active.lastReason}"
         if (!active.available()) {
-            active.close()
-            report += "\nSession exhausted"
+            stop("EXHAUSTED")
         }
         return response
     }
