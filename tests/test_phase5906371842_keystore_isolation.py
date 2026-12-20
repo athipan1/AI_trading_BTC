@@ -20,12 +20,16 @@ def test_only_expected_components_no_permissions_or_shared_uid(module):
     queries = manifest.find("queries")
     assert queries is not None
     peer = apkcheck.PROBE_PACKAGE if module == "app" else apkcheck.PACKAGE
-    assert [(node.tag, node.get(NS + "name")) for node in queries] == ([("package", peer), ("package", "com.termux")] if module == "app" else [("package", peer)])
+    expected_queries = [("package", peer)]
+    if module == "app":
+        expected_queries.append(("package", "com.termux"))
+    assert [(node.tag, node.get(NS + "name")) for node in queries] == expected_queries
     app = manifest.find("application")
     assert app is not None
     assert app.get(NS + "allowBackup") == "false"
     assert app.get(NS + "usesCleartextTraffic") == "false"
-    assert [child.tag for child in app] == (["service", "service", "activity"] if module == "app" else ["activity"])
+    expected_components = ["service", "service", "activity"] if module == "app" else ["activity"]
+    assert [child.tag for child in app] == expected_components
     if module == "app":
         private, service = app.findall("service")
         assert private.attrib == {NS + "name": ".TermuxDiagnosticService", NS + "exported": "false"}
@@ -48,7 +52,7 @@ def test_distinct_packages_and_shared_sources():
         config = (ROOT / module / "build.gradle.kts").read_text()
         assert f'applicationId = "{package}"' in config
         assert "isDebuggable = false" in config
-        assert f"versionCode = {10 if module == 'app' else 9}" in config
+        assert f"versionCode = 10" in config
         assert "../shared/src/main/java" in config
     assert apkcheck.PACKAGE != apkcheck.PROBE_PACKAGE
 
@@ -61,7 +65,9 @@ def test_challenge_only_input_and_no_authority():
         for forbidden in ("java.net", "okhttp", "HttpURLConnection", "getIntent(", "getStringExtra",
                           "ClipboardManager", "System.getenv"):
             assert forbidden not in code
-        if path.name not in ("SyntheticBinderService.kt", "BinderClientPanel.kt", "TermuxDiagnosticService.kt"):
+        if path.name not in (
+            "SyntheticBinderService.kt", "BinderClientPanel.kt", "TermuxDiagnosticService.kt",
+        ):
             assert "android.content.Intent" not in code
         if path.name != "ChallengePanel.kt":
             assert "EditText" not in code
