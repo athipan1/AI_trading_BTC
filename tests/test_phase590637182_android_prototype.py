@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1] / "deploy/android_gateway"
 NS = "{http://schemas.android.com/apk/res/android}"
 
 
-def test_manifest_has_no_permissions_or_ipc() -> None:
+def test_manifest_has_no_permissions_and_only_gated_ipc() -> None:
     manifest = ElementTree.parse(ROOT / "app/src/main/AndroidManifest.xml").getroot()
     assert not any(node.tag.startswith("uses-permission") for node in manifest)
     app = manifest.find("application")
@@ -15,7 +15,12 @@ def test_manifest_has_no_permissions_or_ipc() -> None:
     assert app.get(NS + "usesCleartextTraffic") == "false"
     assert app.get(NS + "debuggable") is None
     assert "isDebuggable = false" in (ROOT / "app/build.gradle.kts").read_text()
-    assert [node.tag for node in app] == ["activity"]
+    assert [node.tag for node in app] == ["service", "activity"]
+    service = app.find("service")
+    assert service is not None
+    assert service.get(NS + "name") == "org.aitrading.gateway.prototype.SyntheticBinderService"
+    assert service.get(NS + "exported") == "true"
+    assert not list(service)
     activity = app.find("activity")
     assert activity is not None
     assert activity.get(NS + "exported") == "true"
