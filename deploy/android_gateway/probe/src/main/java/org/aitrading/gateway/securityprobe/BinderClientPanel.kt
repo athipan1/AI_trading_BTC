@@ -54,7 +54,8 @@ internal class BinderClientPanel(private val activity: Activity, parent: LinearL
                     return
                 }
                 Thread {
-                    val result = try { exercise(binder, peer, epoch) } catch (_: Exception) { "UNVERIFIED" }
+                    val result = try { exercise(binder, peer, epoch) } catch (e: RpcFailure) { "UNVERIFIED/${e.stage}/${e.kind}" }
+                    catch (_: Exception) { "UNVERIFIED/CLIENT_INTERNAL" }
                     activity.runOnUiThread { finish(epoch, result) }
                 }.start()
             }
@@ -87,21 +88,34 @@ internal class BinderClientPanel(private val activity: Activity, parent: LinearL
         connection = null
     }
 
+    private class RpcFailure(val stage: String, val kind: String) : Exception()
+
     private fun rpc(binder: IBinder, peer: PinnedPeer, code: Int, frame: ByteArray, size: Int, epoch: Long): ByteArray {
-        check(epoch == generation && peer.matches(activity, peer.uid))
+        var stage = "PRE_IDENTITY"
+        if (epoch != generation || !peer.matches(activity, peer.uid)) throw RpcFailure(stage, "DENIED")
         val input = Parcel.obtain()
         val output = Parcel.obtain()
         try {
+            stage = "ENCODE"
             input.writeInterfaceToken(BinderWire.descriptor)
             frame.forEach { input.writeInt(it.toInt() and 255) }
-            check(binder.transact(code, input, output, 0))
+            stage = if (code == BinderWire.handshake) "HANDSHAKE_TRANSACTION" else "EXCHANGE_TRANSACTION"
+            if (!binder.transact(code, input, output, 0)) throw RpcFailure(stage, "RETURNED_FALSE")
+            stage = "REPLY_BOUNDS"
             check(output.dataSize() <= 128 && !output.hasFileDescriptors())
+            stage = "REPLY_EXCEPTION"
             output.readException()
+            stage = "REPLY_DECODE"
             val response = requireNotNull(output.createByteArray())
             check(output.dataAvail() == 0 && (response.isEmpty() || response.size == size))
+            stage = "POST_IDENTITY"
             check(epoch == generation && peer.matches(activity, peer.uid))
             return response
-        } finally { input.recycle(); output.recycle() }
+        } catch (e: RpcFailure) { throw e }
+        catch (_: SecurityException) { throw RpcFailure(stage, "SECURITY_EXCEPTION") }
+        catch (_: android.os.RemoteException) { throw RpcFailure(stage, "REMOTE_EXCEPTION") }
+        catch (_: Exception) { throw RpcFailure(stage, "VALIDATION_EXCEPTION") }
+        finally { input.recycle(); output.recycle() }
     }
 
     private fun exercise(binder: IBinder, peer: PinnedPeer, epoch: Long): String {
