@@ -9,8 +9,8 @@ android {
         applicationId = "org.aitrading.gateway.securityprobe"
         minSdk = 23
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.5-prototype"
+        versionCode = 6
+        versionName = "0.6-prototype"
     }
     sourceSets.getByName("main").java.srcDir("../shared/src/main/java")
     sourceSets.getByName("test").java.srcDir("../shared/src/test/java")
