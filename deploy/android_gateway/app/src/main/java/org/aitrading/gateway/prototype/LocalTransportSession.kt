@@ -10,7 +10,8 @@ internal class LocalTransportSession(
     private val sessionId: ByteArray,
     secret: ByteArray,
     private val clock: () -> Long,
-    private val expectedUid: Int
+    private val expectedUid: Int,
+    private val domain: String = "BTC-LS6"
 ) {
     private val key = secret.copyOf()
     private val started = clock()
@@ -31,10 +32,10 @@ internal class LocalTransportSession(
         const val requestSize = 57
         const val responseSize = 33
         private val operation = """{"operation":"exposure"}""".encodeToByteArray()
-        fun mac(key: ByteArray, id: ByteArray, direction: String, body: ByteArray): ByteArray =
+        fun mac(key: ByteArray, id: ByteArray, direction: String, body: ByteArray, domain: String = "BTC-LS6"): ByteArray =
             Mac.getInstance("HmacSHA256").run {
                 init(SecretKeySpec(key, "HmacSHA256"))
-                update("BTC-LS6:$direction:".encodeToByteArray())
+                update("$domain:$direction:".encodeToByteArray())
                 update(id)
                 doFinal(body)
             }
@@ -64,7 +65,7 @@ internal class LocalTransportSession(
         lastReason = "FRAME_DENIED"
         if (remaining() <= 0 || raw.size != requestSize) return null
         val body = raw.copyOfRange(0, 25)
-        if (!MessageDigest.isEqual(mac(key, sessionId, "request", body), raw.copyOfRange(25, 57))) {
+        if (!MessageDigest.isEqual(mac(key, sessionId, "request", body, domain), raw.copyOfRange(25, 57))) {
             lastReason = "MAC_DENIED"
             return null
         }
@@ -77,7 +78,7 @@ internal class LocalTransportSession(
         }
         if (remaining() <= 0) return null
         val status = byteArrayOf(1)
-        val response = status + mac(key, sessionId, "response", body + status)
+        val response = status + mac(key, sessionId, "response", body + status, domain)
         accepted++
         lastReason = "SYNTHETIC_ONLY"
         return response
