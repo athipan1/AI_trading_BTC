@@ -8,6 +8,8 @@ import secrets
 import socket
 import struct
 import sys
+import time
+import warnings
 
 PAIR = re.compile(r"BTC-LS6:([0-9a-f]{32}):([1-9][0-9]{0,9}):([1-9][0-9]{0,9}):([0-9a-f]{64})")
 REQUEST_SIZE = 57
@@ -53,7 +55,12 @@ def exchange(sid: bytes, gateway_uid: int, frame: bytes) -> bytes:
         client.shutdown(socket.SHUT_WR)
         # Response is fixed-size; read one extra byte to reject overlong replies.
         result = bytearray()
+        deadline = time.monotonic() + 3
         while len(result) <= RESPONSE_SIZE:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("RESPONSE_TIMEOUT")
+            client.settimeout(remaining)
             part = client.recv(RESPONSE_SIZE + 1 - len(result))
             if not part:
                 return bytes(result)
@@ -95,9 +102,11 @@ def main() -> int:
         print("Interactive terminal required; do not pass pairing code as CLI argument.")
         return 1
     try:
-        code = getpass.getpass("Paste temporary BTC-LS6 pairing code (hidden): ")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            code = getpass.getpass("Paste temporary BTC-LS6 pairing code (hidden): ")
         ok = run(code)
-    except (OSError, ValueError, EOFError, KeyboardInterrupt, AttributeError):
+    except (OSError, ValueError, EOFError, KeyboardInterrupt, AttributeError, getpass.GetPassWarning):
         print("Transport: UNVERIFIED (unavailable, denied, invalid, or interrupted)")
         return 1
     print("Client evidence:", "PASS" if ok else "FAILED")
