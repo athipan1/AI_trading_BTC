@@ -28,7 +28,7 @@ class MainActivity : Activity() {
             insets
         }
         parent.addView(TextView(this).apply {
-            text = "BTC Security Probe 0.5-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\n" +
+            text = "BTC Security Probe 0.6-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\n" +
                 "SDK: ${Build.VERSION.SDK_INT}\nCross-UID Keystore: UNVERIFIED\n" +
                 "Independent UID: UNVERIFIED\nDeployment: BLOCKED\nNo network or trading"
         })
