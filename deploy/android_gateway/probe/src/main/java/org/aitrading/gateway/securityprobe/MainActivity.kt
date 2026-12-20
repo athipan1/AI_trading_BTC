@@ -12,6 +12,13 @@ import org.aitrading.gateway.synthetic.ChallengePanel
 import org.aitrading.gateway.synthetic.Role
 
 class MainActivity : Activity() {
+    private var binderClient: BinderClientPanel? = null
+
+    override fun onDestroy() {
+        binderClient?.close()
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val parent = LinearLayout(this).apply {
@@ -28,12 +35,13 @@ class MainActivity : Activity() {
             insets
         }
         parent.addView(TextView(this).apply {
-            text = "BTC Security Probe 0.6-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\n" +
+            text = "BTC Security Probe 0.7-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\n" +
                 "SDK: ${Build.VERSION.SDK_INT}\nCross-UID Keystore: UNVERIFIED\n" +
                 "Independent UID: UNVERIFIED\nDeployment: BLOCKED\nNo network or trading"
         })
         setContentView(scroll)
         scroll.requestApplyInsets()
+        binderClient = BinderClientPanel(this, parent)
         ChallengePanel.attach(this, parent, Role.PROBE)
     }
 }
