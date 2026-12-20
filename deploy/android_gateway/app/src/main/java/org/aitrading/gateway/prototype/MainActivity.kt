@@ -12,6 +12,13 @@ import org.aitrading.gateway.synthetic.Role
 import android.view.WindowInsets
 
 class MainActivity : Activity() {
+    private var transport: LocalTransportPanel? = null
+
+    override fun onDestroy() {
+        transport?.close()
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val parent = LinearLayout(this).apply {
@@ -33,13 +40,14 @@ class MainActivity : Activity() {
         }
         setContentView(scroll)
         scroll.requestApplyInsets()
+        transport = LocalTransportPanel(this, parent)
         ChallengePanel.attach(this, parent, Role.GATEWAY)
         // No intent extras, deep links, credential input or exported service.
         Thread {
             val vault = CanaryVault.evaluate(applicationContext)
             val isolation = IsolationProbe.collect(applicationContext, vault.roundTrip)
             val protocol = SyntheticSession.selfTest()
-            val report = "BTC Security Gateway 0.5-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\nSDK: ${Build.VERSION.SDK_INT}" +
+            val report = "BTC Security Gateway 0.6-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\nSDK: ${Build.VERSION.SDK_INT}" +
                 "\nKeystore round trip: ${if (vault.roundTrip) "PASS" else "FAILED"}\n" +
                 "Synthetic protocol: ${if (protocol) "PASS" else "FAILED"}\n" +
                 "Tampered ciphertext: ${if (vault.tamperRejected) "REJECTED" else "FAILED"}\n" +
@@ -54,7 +62,7 @@ class MainActivity : Activity() {
                 "Mount namespace: ${isolation.namespace}\n" +
                 "Selected mounts: ${isolation.mounts}\n" +
                 "Cross-UID Keystore: UNVERIFIED\n" +
-                "Independent UID: UNVERIFIED\nDeployment: BLOCKED\nNo network or trading"
+                "Independent UID: UNVERIFIED\nDeployment: BLOCKED\nLocal synthetic socket only; no internet or trading"
             runOnUiThread { if (!isFinishing && !isDestroyed) view.text = report }
         }.start()
     }
