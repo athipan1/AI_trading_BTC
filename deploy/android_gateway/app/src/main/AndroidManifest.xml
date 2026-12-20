@@ -1,8 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <queries><package android:name="com.termux" /></queries>
+    <queries><package android:name="org.aitrading.gateway.securityprobe" /></queries>
     <application android:label="BTC Gateway Prototype"
         android:allowBackup="false" android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <service android:name="org.aitrading.gateway.prototype.SyntheticBinderService"
+            android:exported="true" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
