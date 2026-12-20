@@ -7,18 +7,19 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
 
-/** Private diagnostic only. No external caller is authorized in B.2. */
+/** Private diagnostic only. No external caller is authorized. */
 class TermuxDiagnosticService : Service() {
-    private val endpoint = object : Binder() {
-        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-            if (Binder.getCallingUid() != Process.myUid()) return false
-            if (code != IBinder.FIRST_CALL_TRANSACTION || reply == null ||
-                flags != 0 || data.dataSize() != 0 || data.hasFileDescriptors()) return false
-            reply.writeNoException()
-            reply.writeString(TermuxIdentityDiagnostic.report(applicationContext))
-            return true
-        }
-    }
-
+    private val endpoint = PrivateDiagnosticEndpoint { TermuxIdentityDiagnostic.report(applicationContext) }
     override fun onBind(intent: Intent?): IBinder = endpoint
+}
+
+internal class PrivateDiagnosticEndpoint(private val report: () -> String) : Binder() {
+    public override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+        if (!PrivateTransactionPolicy.accepts(Binder.getCallingUid(), Process.myUid(),
+                code, reply != null, flags, data.dataSize(), data.hasFileDescriptors())) return false
+        val output = requireNotNull(reply)
+        output.writeNoException()
+        output.writeString(report())
+        return true
+    }
 }
