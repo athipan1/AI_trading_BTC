@@ -75,7 +75,7 @@ internal object NativeBinderGate {
 
     @Synchronized fun call(context: Context, uid: Int, code: Int, data: Parcel): ByteArray? {
         val active = session ?: run { diagnostic = "NOT_ARMED"; return null }
-        if (active.remaining() <= 0) { stop("EXPIRED"); return null }
+        if (active.remaining() <= 0) { stop("EXPIRED"); diagnostic = "NOT_ARMED"; return null }
         val approved = pin ?: return null
         // Verify kernel caller and the exact approved current signing certificate before parsing.
         if (!approved.matches(context, uid)) { diagnostic = "IDENTITY_DENIED"; return null }
@@ -99,7 +99,7 @@ internal object NativeBinderGate {
                 if (value !in 0..255) {
                     active.receive(byteArrayOf())
                     report += "\nAttempt ${active.attempts}: FRAME_DENIED"
-                    if (!active.available()) stop("EXHAUSTED")
+                    if (!active.available()) stop(if (active.remaining() <= 0) "EXPIRED" else "EXHAUSTED")
                     return null
                 }
                 bytes[index] = value.toByte()
@@ -109,7 +109,7 @@ internal object NativeBinderGate {
         val response = active.receive(raw)
         report += "\nAttempt ${active.attempts}: ${active.lastReason}"
         if (!active.available()) {
-            stop("EXHAUSTED")
+            stop(if (active.remaining() <= 0) "EXPIRED" else "EXHAUSTED")
         }
         return response
     }
