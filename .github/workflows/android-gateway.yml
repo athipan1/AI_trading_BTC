@@ -40,7 +40,7 @@ jobs:
             "$aapt" dump badging "$apk" > "$module-badging.txt"
             if grep -q "^application-debuggable" "$module-badging.txt"; then exit 1; fi
             "$aapt" dump xmltree "$apk" AndroidManifest.xml > "$module-manifest.txt"
-            if grep -E 'A: android:sharedUserId|E: (service|receiver|provider)( |$)' "$module-manifest.txt"; then exit 1; fi
+            python3 scripts/verify_android_binder_manifest.py "$module" "$module-manifest.txt"
           done
           sha256sum deploy/android_gateway/app/build/outputs/apk/release/app-release-unsigned.apk \
             deploy/android_gateway/probe/build/outputs/apk/release/probe-release-unsigned.apk > apk.sha256
