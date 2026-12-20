@@ -2,6 +2,8 @@ package org.aitrading.gateway.prototype
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.os.Handler
+import android.os.Looper
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -9,7 +11,15 @@ import org.aitrading.gateway.synthetic.PinnedPeer
 
 internal class NativeBinderPanel(private val activity: Activity, parent: LinearLayout) {
     private val status = TextView(activity).apply { text = NativeBinderGate.status() }
+    private val handler = Handler(Looper.getMainLooper())
+    private val ticker = object : Runnable {
+        override fun run() {
+            refresh()
+            handler.postDelayed(this, 500)
+        }
+    }
     init {
+        handler.post(ticker)
         parent.addView(status)
         parent.addView(Button(activity).apply {
             text = "Review Probe certificate and arm Binder"
@@ -35,9 +45,9 @@ internal class NativeBinderPanel(private val activity: Activity, parent: LinearL
         })
         parent.addView(Button(activity).apply {
             text = "Stop Binder session"
-            setOnClickListener { close() }
+            setOnClickListener { NativeBinderGate.stop(); refresh() }
         })
     }
     fun refresh() { status.text = NativeBinderGate.status() }
-    fun close() { NativeBinderGate.stop(); refresh() }
+    fun close() { handler.removeCallbacks(ticker); NativeBinderGate.stop(); refresh() }
 }
