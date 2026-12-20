@@ -91,7 +91,7 @@ internal class LocalTransportPanel(private val activity: Activity, parent: Linea
                                 val peerUid = peer.peerCredentials.uid
                                 if (active.begin(peerUid)) {
                                     val raw = readFrame(peer, active, cancelled)
-                                    val response = if (raw != null && !cancelled.get()) active.receive(raw) else null
+                                    val response = if (!cancelled.get()) active.receive(raw ?: byteArrayOf()) else null
                                     if (response != null && !cancelled.get()) {
                                         peer.outputStream.write(response)
                                         peer.outputStream.flush()
