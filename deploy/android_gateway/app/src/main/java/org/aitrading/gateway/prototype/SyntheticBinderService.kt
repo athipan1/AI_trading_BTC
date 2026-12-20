@@ -49,6 +49,7 @@ internal object NativeBinderGate {
 
     @Synchronized fun stop(reason: String = "STOPPED") {
         generation++
+        val wasArmed = session != null
         session?.close()
         secret?.fill(0)
         secret = null
@@ -56,8 +57,7 @@ internal object NativeBinderGate {
         session = null
         pin = null
         issued = false
-        report = if (reason == "STOPPED" && report == "Binder IPC: STOPPED") report
-            else "$report\nBinder IPC end: $reason"
+        if (wasArmed) report += "\nBinder IPC end: $reason"
     }
 
     @Synchronized fun status(): String = report + "\nDeployment: BLOCKED"
@@ -82,15 +82,17 @@ internal object NativeBinderGate {
         }
         if (code != BinderWire.exchange || !issued || !active.begin(uid)) return null
         val raw = if (data.dataAvail() == BinderWire.requestSize * 4) {
-            ByteArray(BinderWire.requestSize) {
+            val bytes = ByteArray(BinderWire.requestSize)
+            for (index in bytes.indices) {
                 val value = data.readInt()
                 if (value !in 0..255) {
                     active.receive(byteArrayOf())
                     report += "\nAttempt ${active.attempts}: FRAME_DENIED"
                     return null
                 }
-                value.toByte()
+                bytes[index] = value.toByte()
             }
+            bytes
         } else byteArrayOf()
         val response = active.receive(raw)
         report += "\nAttempt ${active.attempts}: ${active.lastReason}"
