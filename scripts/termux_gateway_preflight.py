@@ -3,6 +3,7 @@ import json
 import os
 import sys
 
+
 def assess(uid, prefix, executable, android_root):
     native = (
         type(uid) is int and 10000 <= uid % 100000 <= 19999
