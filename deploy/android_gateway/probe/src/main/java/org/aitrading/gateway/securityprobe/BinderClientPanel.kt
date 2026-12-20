@@ -23,7 +23,65 @@ internal class BinderClientPanel(private val activity: Activity, parent: LinearL
     private var bound = false
     @Volatile private var generation = 0L
 
+    private val privateStatus = TextView(activity).apply { text = "Private Binder negative test: UNVERIFIED" }
+    private val privateStart = Button(activity).apply { text = "Test private Binder isolation" }
+    private var privateConnection: ServiceConnection? = null
+
+    private fun finishPrivate(callback: ServiceConnection, result: String) {
+        if (privateConnection !== callback) return
+        privateConnection = null
+        val released = runCatching { activity.unbindService(callback) }.isSuccess
+        privateStatus.text = "Private Binder negative test: $result\nCleanup: ${if (released) "RELEASED" else "UNCONFIRMED"}"
+        privateStart.isEnabled = true
+    }
+
+    private fun testPrivate() {
+        if (privateConnection != null || connection != null) return
+        val peer = PinnedPeer.resolve(activity, PinnedPeer.gateway)
+        val own = PinnedPeer.resolve(activity, PinnedPeer.probe)
+        if (peer == null || own == null || peer.uid == Process.myUid() || peer.certificate == own.certificate) {
+            privateStatus.text = "Private Binder negative test: IDENTITY_UNVERIFIED"
+            return
+        }
+        val target = ComponentName(peer.name, "org.aitrading.gateway.prototype.TermuxDiagnosticService")
+        @Suppress("DEPRECATION")
+        val info = runCatching { activity.packageManager.getServiceInfo(target, 0) }.getOrNull()
+        if (info == null || info.applicationInfo.uid != peer.uid || !info.enabled || !peer.matches(activity, peer.uid)) {
+            privateStatus.text = "Private Binder negative test: TARGET_UNVERIFIED"
+            return
+        }
+        if (info.exported) {
+            privateStatus.text = "Private Binder negative test: FAILED_EXPORTED"
+            return
+        }
+        privateStart.isEnabled = false
+        val callback = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                finishPrivate(this, "FAILED_CONNECTED")
+            }
+            override fun onServiceDisconnected(name: ComponentName) { finishPrivate(this, "UNVERIFIED_DISCONNECTED") }
+            override fun onBindingDied(name: ComponentName) { finishPrivate(this, "UNVERIFIED_BINDING_DIED") }
+            override fun onNullBinding(name: ComponentName) { finishPrivate(this, "FAILED_NULL_BINDING") }
+        }
+        privateConnection = callback
+        privateStatus.text = "Private Binder negative test: CONNECTING"
+        try {
+            if (!activity.bindService(Intent().setComponent(target), callback, Context.BIND_AUTO_CREATE)) {
+                finishPrivate(callback, "UNVERIFIED_BIND_FALSE")
+            } else {
+                privateStatus.postDelayed({ finishPrivate(callback, "FAILED_BIND_ACCEPTED_NO_CALLBACK") }, 5_000)
+            }
+        } catch (_: SecurityException) {
+            finishPrivate(callback, if (peer.matches(activity, peer.uid)) "SECURITY_EXCEPTION_DENIED" else "IDENTITY_UNVERIFIED")
+        } catch (_: Exception) {
+            finishPrivate(callback, "UNVERIFIED_EXCEPTION")
+        }
+    }
+
     init {
+        parent.addView(privateStatus)
+        parent.addView(privateStart)
+        privateStart.setOnClickListener { testPrivate() }
         parent.addView(status)
         parent.addView(start)
         start.setOnClickListener {
@@ -41,7 +99,7 @@ internal class BinderClientPanel(private val activity: Activity, parent: LinearL
     }
 
     private fun bind(peer: PinnedPeer) {
-        if (connection != null || !peer.matches(activity, peer.uid)) return
+        if (privateConnection != null || connection != null || !peer.matches(activity, peer.uid)) return
         val epoch = ++generation
         start.isEnabled = false
         status.text = "Native Binder client: CONNECTING"
@@ -82,6 +140,7 @@ internal class BinderClientPanel(private val activity: Activity, parent: LinearL
     }
 
     fun close() {
+        privateConnection?.let { finishPrivate(it, "UNVERIFIED_CLOSED") }
         generation++
         if (bound) connection?.let { runCatching { activity.unbindService(it) } }
         bound = false
