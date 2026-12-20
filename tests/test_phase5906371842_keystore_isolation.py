@@ -46,7 +46,7 @@ def test_distinct_packages_and_shared_sources():
         config = (ROOT / module / "build.gradle.kts").read_text()
         assert f'applicationId = "{package}"' in config
         assert "isDebuggable = false" in config
-        assert "versionCode = 7" in config
+        assert "versionCode = 8" in config
         assert "../shared/src/main/java" in config
     assert apkcheck.PACKAGE != apkcheck.PROBE_PACKAGE
 

@@ -24,6 +24,9 @@ internal object NativeBinderGate {
     private var issued = false
     private var report = "Binder IPC: STOPPED"
     private var generation = 0L
+    private var diagnostic = "NONE"
+
+    @Synchronized fun diagnostic(reason: String) { diagnostic = reason }
 
     @Synchronized fun arm(context: Context, peer: PinnedPeer): Boolean {
         stop()
@@ -60,14 +63,14 @@ internal object NativeBinderGate {
         if (wasArmed) report += "\nBinder IPC end: $reason"
     }
 
-    @Synchronized fun status(): String = report + "\nDeployment: BLOCKED"
+    @Synchronized fun status(): String = report + "\nBinder diagnostic: $diagnostic\nDeployment: BLOCKED"
 
     @Synchronized fun call(context: Context, uid: Int, code: Int, data: Parcel): ByteArray? {
-        val active = session ?: return null
+        val active = session ?: run { diagnostic = "NOT_ARMED"; return null }
         if (active.remaining() <= 0) { stop("EXPIRED"); return null }
         val approved = pin ?: return null
         // Verify kernel caller and the exact approved current signing certificate before parsing.
-        if (!approved.matches(context, uid)) return null
+        if (!approved.matches(context, uid)) { diagnostic = "IDENTITY_DENIED"; return null }
         if (data.hasFileDescriptors()) return null
         if (code == BinderWire.handshake) {
             if (issued || data.dataAvail() != 0) return null
@@ -112,12 +115,20 @@ class SyntheticBinderService : Service() {
                 return true
             }
             if (code != BinderWire.handshake && code != BinderWire.exchange) return false
-            if (reply == null || flags != 0 || data.dataSize() > 512) return false
+            if (reply == null || !BinderTransactionPolicy.isSynchronous(flags) || data.dataSize() > 512) {
+                NativeBinderGate.diagnostic("TRANSACTION_REJECTED")
+                return false
+            }
+            NativeBinderGate.diagnostic("TRANSACTION_RECEIVED")
             val uid = Binder.getCallingUid()
             val response = try {
                 data.enforceInterface(BinderWire.descriptor)
                 NativeBinderGate.call(applicationContext, uid, code, data)
-            } catch (_: Exception) { null }
+            } catch (_: SecurityException) {
+                NativeBinderGate.diagnostic("SECURITY_EXCEPTION"); null
+            } catch (_: Exception) {
+                NativeBinderGate.diagnostic("DISPATCH_EXCEPTION"); null
+            }
             reply.writeNoException()
             reply.writeByteArray(response ?: byteArrayOf())
             response?.fill(0)
