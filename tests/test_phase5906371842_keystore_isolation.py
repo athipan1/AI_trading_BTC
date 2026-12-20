@@ -16,7 +16,13 @@ NS = "{http://schemas.android.com/apk/res/android}"
 def test_only_launcher_no_permissions_or_shared_uid(module):
     manifest = ElementTree.parse(ROOT / module / "src/main/AndroidManifest.xml").getroot()
     assert manifest.get(NS + "sharedUserId") is None
-    assert [child.tag for child in manifest] == ["application"]
+    if module == "app":
+        assert [child.tag for child in manifest] == ["queries", "application"]
+        queries = manifest.find("queries")
+        assert queries is not None
+        assert [(node.tag, node.get(NS + "name")) for node in queries] == [("package", "com.termux")]
+    else:
+        assert [child.tag for child in manifest] == ["application"]
     app = manifest.find("application")
     assert app is not None
     assert app.get(NS + "allowBackup") == "false"
@@ -34,7 +40,7 @@ def test_distinct_packages_and_shared_sources():
         config = (ROOT / module / "build.gradle.kts").read_text()
         assert f'applicationId = "{package}"' in config
         assert "isDebuggable = false" in config
-        assert "versionCode = 5" in config
+        assert "versionCode = 6" in config
         assert "../shared/src/main/java" in config
     assert apkcheck.PACKAGE != apkcheck.PROBE_PACKAGE
 
