@@ -17,6 +17,9 @@ CHALLENGE_MARKERS = (b"Owner alias round trip:", b"Same alias round trip:", b"Pe
                      b"Source SHA-256:", b"Received SHA-256:", b"AUTH_TAG_REJECTED",
                      b"DECRYPTED_UNEXPECTED", b"INVALID_TOKEN", b"BTC-KS5")
 
+TRANSPORT_MARKERS = (b"Local transport:", b"BTC-LS6:", b"UID_DENIED", b"MAC_DENIED",
+                     b"REPLAY_DENIED", b"OPERATION_DENIED", b"EXPIRED_OR_LIMIT")
+
 
 def verify(apk: Path, badging: str, source: str, commit: str, kind: str = "gateway") -> dict:
     if kind not in ("gateway", "probe"):
@@ -44,6 +47,8 @@ def verify(apk: Path, badging: str, source: str, commit: str, kind: str = "gatew
         markers = MARKERS + NAMESPACE_MARKERS if int(code[0]) >= 4 else MARKERS
         if int(code[0]) >= 5:
             markers += CHALLENGE_MARKERS
+        if int(code[0]) >= 6:
+            markers += TRANSPORT_MARKERS
     if not dex or not all(any(marker in item for item in dex) for marker in markers):
         raise ValueError("Missing APK security report markers")
     return {
