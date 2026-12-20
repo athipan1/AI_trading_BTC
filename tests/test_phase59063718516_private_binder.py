@@ -18,7 +18,9 @@ def test_private_probe_has_no_transaction_authority():
 
 def test_private_service_rejects_invalid_requests():
     service = next(ROOT.rglob("TermuxDiagnosticService.kt")).read_text()
-    for marker in ("Binder.getCallingUid() != Process.myUid()", "code != IBinder.FIRST_CALL_TRANSACTION",
-                   "reply == null", "flags != 0", "data.dataSize() != 0", "data.hasFileDescriptors()"):
-        assert marker in service
-    assert service.index("return false") < service.index("reply.writeString")
+    policy = next(ROOT.rglob("PrivateTransactionPolicy.kt")).read_text()
+    assert "PrivateTransactionPolicy.accepts(Binder.getCallingUid(), Process.myUid()," in service
+    assert "code, reply != null, flags, data.dataSize(), data.hasFileDescriptors()" in service
+    assert service.index("return false") < service.index("output.writeString")
+    for marker in ("caller == owner", "code == 1", "hasReply", "flags == 0", "size == 0", "!hasFd"):
+        assert marker in policy
