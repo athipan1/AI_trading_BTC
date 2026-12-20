@@ -21,7 +21,7 @@ internal class BinderClientPanel(private val activity: Activity, parent: LinearL
     private val start = Button(activity).apply { text = "Review Gateway certificate and test Binder" }
     private var connection: ServiceConnection? = null
     private var bound = false
-    private var generation = 0L
+    @Volatile private var generation = 0L
 
     init {
         parent.addView(status)
@@ -54,7 +54,7 @@ internal class BinderClientPanel(private val activity: Activity, parent: LinearL
                     return
                 }
                 Thread {
-                    val result = try { exercise(binder, peer) } catch (_: Exception) { "UNVERIFIED" }
+                    val result = try { exercise(binder, peer, epoch) } catch (_: Exception) { "UNVERIFIED" }
                     activity.runOnUiThread { finish(epoch, result) }
                 }.start()
             }
@@ -87,8 +87,8 @@ internal class BinderClientPanel(private val activity: Activity, parent: LinearL
         connection = null
     }
 
-    private fun rpc(binder: IBinder, peer: PinnedPeer, code: Int, frame: ByteArray, size: Int): ByteArray {
-        check(peer.matches(activity, peer.uid))
+    private fun rpc(binder: IBinder, peer: PinnedPeer, code: Int, frame: ByteArray, size: Int, epoch: Long): ByteArray {
+        check(epoch == generation && peer.matches(activity, peer.uid))
         val input = Parcel.obtain()
         val output = Parcel.obtain()
         try {
@@ -99,13 +99,13 @@ internal class BinderClientPanel(private val activity: Activity, parent: LinearL
             output.readException()
             val response = requireNotNull(output.createByteArray())
             check(output.dataAvail() == 0 && (response.isEmpty() || response.size == size))
-            check(peer.matches(activity, peer.uid))
+            check(epoch == generation && peer.matches(activity, peer.uid))
             return response
         } finally { input.recycle(); output.recycle() }
     }
 
-    private fun exercise(binder: IBinder, peer: PinnedPeer): String {
-        val initial = rpc(binder, peer, BinderWire.handshake, byteArrayOf(), BinderWire.handshakeSize)
+    private fun exercise(binder: IBinder, peer: PinnedPeer, epoch: Long): String {
+        val initial = rpc(binder, peer, BinderWire.handshake, byteArrayOf(), BinderWire.handshakeSize, epoch)
         if (initial.size != BinderWire.handshakeSize) return "HANDSHAKE_DENIED"
         val id = initial.copyOfRange(0, 16)
         val key = initial.copyOfRange(16, 48)
@@ -121,7 +121,7 @@ internal class BinderClientPanel(private val activity: Activity, parent: LinearL
                 "Unsupported operation denial", "Fresh authenticated request")
             val report = mutableListOf("Gateway UID: ${peer.uid}", "Probe UID: ${Process.myUid()}")
             cases.forEachIndexed { index, (request, expected) ->
-                val response = rpc(binder, peer, BinderWire.exchange, request, BinderWire.responseSize)
+                val response = rpc(binder, peer, BinderWire.exchange, request, BinderWire.responseSize, epoch)
                 val pass = if (expected) BinderWire.verify(key, id, request, response) else response.isEmpty()
                 report.add("${names[index]}: ${if (pass) "PASS" else "FAILED"}")
                 if (!pass) return report.joinToString("\n")
