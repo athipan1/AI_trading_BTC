@@ -19,7 +19,7 @@ internal object TermuxIdentityDiagnostic {
 
     @Suppress("DEPRECATION")
     fun report(context: Context): String {
-        val blocked = "\nPublisher trust: UNVERIFIED\nBinder identity: UNVERIFIED\nDeployment: BLOCKED"
+        val blocked = "\nTransport feasibility: UNVERIFIED\nPublisher trust: UNVERIFIED\nBinder identity: UNVERIFIED\nDeployment: BLOCKED"
         if (Build.VERSION.SDK_INT < 28) return "Termux package: UNSUPPORTED" + blocked
         return try {
             val pm = context.packageManager
@@ -49,6 +49,7 @@ internal object TermuxIdentityDiagnostic {
                 "Package mapping: com.termux\nShared UID: $shared\n$installer\n" +
                 "Current certificate SHA-256: $current\n" +
                 "Signing history SHA-256: ${history?.joinToString(", ") ?: "UNKNOWN"}\n" +
+                "Upstream reference: ${PublisherReference.classify(current)}\n" +
                 "Reference comparison: ${TermuxDiagnosticPolicy.referenceComparison(current)}" + blocked
         } catch (_: Exception) {
             "Termux package: UNVERIFIED" + blocked
