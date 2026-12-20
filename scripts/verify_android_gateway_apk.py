@@ -20,6 +20,11 @@ CHALLENGE_MARKERS = (b"Owner alias round trip:", b"Same alias round trip:", b"Pe
 TRANSPORT_MARKERS = (b"Local transport:", b"BTC-LS6:", b"UID_DENIED", b"MAC_DENIED",
                      b"REPLAY_DENIED", b"OPERATION_DENIED", b"EXPIRED_OR_LIMIT")
 
+BINDER_GATEWAY_MARKERS = (b"Binder IPC:", b"BTC-BI7", b"UID_CERT_APPROVED", b"Unix socket: RETIRED",
+                          b"org.aitrading.gateway.synthetic.BinderV7")
+BINDER_PROBE_MARKERS = (b"Native Binder client:", b"Termux integration: UNVERIFIED",
+                        b"BTC-BI7", b"org.aitrading.gateway.synthetic.BinderV7")
+
 
 def verify(apk: Path, badging: str, source: str, commit: str, kind: str = "gateway") -> dict:
     if kind not in ("gateway", "probe"):
@@ -43,12 +48,16 @@ def verify(apk: Path, badging: str, source: str, commit: str, kind: str = "gatew
         if int(code[0]) < 5:
             raise ValueError("Unsupported probe version")
         markers = CHALLENGE_MARKERS + (b"Deployment: BLOCKED", b"Cross-UID Keystore: UNVERIFIED")
+        if int(code[0]) >= 7:
+            markers += BINDER_PROBE_MARKERS
     else:
         markers = MARKERS + NAMESPACE_MARKERS if int(code[0]) >= 4 else MARKERS
         if int(code[0]) >= 5:
             markers += CHALLENGE_MARKERS
-        if int(code[0]) >= 6:
+        if int(code[0]) == 6:
             markers += TRANSPORT_MARKERS
+        if int(code[0]) >= 7:
+            markers += BINDER_GATEWAY_MARKERS
     if not dex or not all(any(marker in item for item in dex) for marker in markers):
         raise ValueError("Missing APK security report markers")
     return {
