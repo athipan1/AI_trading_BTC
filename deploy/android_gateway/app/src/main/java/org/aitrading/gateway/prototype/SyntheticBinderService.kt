@@ -56,7 +56,8 @@ internal object NativeBinderGate {
         session = null
         pin = null
         issued = false
-        report = "Binder IPC: $reason"
+        report = if (reason == "STOPPED" && report == "Binder IPC: STOPPED") report
+            else "$report\nBinder IPC end: $reason"
     }
 
     @Synchronized fun status(): String = report + "\nDeployment: BLOCKED"
@@ -104,7 +105,7 @@ internal object NativeBinderGate {
 class SyntheticBinderService : Service() {
     private val endpoint = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-            if (code == INTERFACE_TRANSACTION) {
+            if (code == IBinder.INTERFACE_TRANSACTION) {
                 reply?.writeString(BinderWire.descriptor)
                 return true
             }
