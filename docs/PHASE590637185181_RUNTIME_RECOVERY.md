@@ -1,0 +1,3 @@
+# Gateway 0.16 runtime diagnostics
+
+0.15 device: all four valid calls failed; three negative calls passed. Root cause unconfirmed. Preserve strict policy including flags=0. Logcat tag PrivateKernelIPC reports numeric metadata only, no payload or credentials. Collect owner local self-test and private kernel test; inspect service flags and client rejection/identity/exception diagnostics before any policy change. Cancel pending death task on unbind/destroy, suppress duplicate connections, cancel subsequent worker calls after session finish. In-flight synchronous transact cannot be interrupted. Deployment BLOCKED; synthetic only. Device runtime pending.

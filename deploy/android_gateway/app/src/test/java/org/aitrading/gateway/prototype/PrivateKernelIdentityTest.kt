@@ -28,6 +28,16 @@ class PrivateKernelIdentityTest {
         lease.finishSession()
         assertTrue(lease.acquire())
     }
+    @Test fun finishedSessionCannotStartWorker() {
+        val lease = PrivateKernelLease()
+        assertTrue(lease.acquire())
+        assertTrue(lease.startWorker())
+        lease.finishSession()
+        assertFalse(lease.startWorker())
+        assertFalse(lease.acquire())
+        lease.finishWorker()
+        assertTrue(lease.acquire())
+    }
     @Test fun workerCompletionDoesNotReleaseLiveSession() {
         val lease = PrivateKernelLease()
         assertTrue(lease.acquire())
