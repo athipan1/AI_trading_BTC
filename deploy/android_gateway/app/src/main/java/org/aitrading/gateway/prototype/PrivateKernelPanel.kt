@@ -17,9 +17,11 @@ import android.widget.TextView
 
 /** Explicit owner-only synthetic IPC; no external binding or trust changes. */
 internal class PrivateKernelPanel(private val activity: Activity, parent: LinearLayout) {
+    companion object { private val lease = PrivateKernelLease() }
     private val handler = Handler(Looper.getMainLooper())
     private val status = TextView(activity).apply { text = "Private kernel IPC: UNVERIFIED" }
     private val start = Button(activity).apply { text = "Run private kernel IPC test" }
+    private val deathStart = Button(activity).apply { text = "Run controlled private Binder death test" }
     private var connection: ServiceConnection? = null
     private var remote: IBinder? = null
     private var recipient: IBinder.DeathRecipient? = null
@@ -29,12 +31,15 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
     init {
         parent.addView(status)
         parent.addView(start)
-        start.setOnClickListener { begin() }
+        parent.addView(deathStart)
+        start.setOnClickListener { begin(false) }
+        deathStart.setOnClickListener { begin(true) }
     }
 
     private fun finish(c: ServiceConnection, result: String) {
         if (connection !== c) return
         connection = null
+        lease.finishSession()
         timeout?.let { handler.removeCallbacks(it) }
         timeout = null
         val b = remote
@@ -47,12 +52,15 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
             status.text = result + "\nDeath recipient cleanup: " + (if (unlink) "RELEASED" else "UNVERIFIED") +
                 "\nBinding cleanup: " + (if (unbind) "RELEASED" else "UNVERIFIED") + "\nDeployment: BLOCKED"
             start.isEnabled = true
+            deathStart.isEnabled = true
         }
     }
 
-    private fun begin() {
+    private fun begin(deathTest: Boolean) {
         if (closed || connection != null) return
+        if (!lease.acquire()) { status.text = "Previous worker still active: BLOCKED"; return }
         start.isEnabled = false
+        deathStart.isEnabled = false
         status.text = "Private kernel IPC: RUNNING"
         val c = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -60,7 +68,7 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
                 val current = this
                 remote = binder
                 val death = IBinder.DeathRecipient {
-                    handler.post { finish(current, "Binder death: OBSERVED; test interrupted") }
+                    handler.post { finish(current, if (deathTest) "Binder death: OBSERVED" else "Binder death: OBSERVED; test interrupted") }
                 }
                 try {
                     binder.linkToDeath(death, 0)
@@ -69,12 +77,19 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
                     finish(current, "Death monitoring: UNVERIFIED")
                     return
                 }
+                if (deathTest) {
+                    status.text = "Death recipient registered; waiting for private process death"
+                    return
+                }
+                if (!lease.startWorker()) { finish(current, "Worker lease: BLOCKED"); return }
                 Thread {
                     val result = try { exercise(binder) } catch (_: Exception) { "Private kernel IPC: UNVERIFIED" }
-                    handler.post { finish(current, result) }
+                    handler.post { lease.finishWorker(); finish(current, result) }
                 }.start()
             }
-            override fun onServiceDisconnected(name: ComponentName) = finish(this, "Service disconnected: OBSERVED")
+            override fun onServiceDisconnected(name: ComponentName) {
+                if (!deathTest) finish(this, "Service disconnected: OBSERVED")
+            }
             override fun onBindingDied(name: ComponentName) = finish(this, "Binding died: OBSERVED")
             override fun onNullBinding(name: ComponentName) = finish(this, "Null binding: FAILED")
         }
@@ -82,7 +97,9 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
         val task = Runnable { finish(c, "Private kernel IPC: TIMEOUT (UNVERIFIED)") }
         timeout = task
         try {
-            if (!activity.bindService(Intent(activity, TermuxDiagnosticService::class.java), c, Context.BIND_AUTO_CREATE)) {
+            if (!activity.bindService(Intent(activity, TermuxDiagnosticService::class.java).apply {
+                if (deathTest) action = TermuxDiagnosticService.DEATH_TEST
+            }, c, Context.BIND_AUTO_CREATE)) {
                 finish(c, "Private kernel IPC: BIND_FALSE")
             } else handler.postDelayed(task, 10000)
         } catch (_: Exception) { finish(c, "Private kernel IPC: BIND_UNVERIFIED") }
@@ -96,12 +113,7 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
             try {
                 if (!binder.transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0)) return false
                 reply.readException()
-                val fields = reply.readString()?.split(":") ?: return false
-                return fields.size == 5 && fields[0] == "SYNTHETIC_KERNEL" &&
-                    fields[1].toIntOrNull() == Process.myUid() &&
-                    fields[2].toIntOrNull() == Process.myPid() &&
-                    fields[3].toIntOrNull() == Process.myUid() &&
-                    fields[4].toIntOrNull()?.let { it > 0 && it != Process.myPid() } == true &&
+                return PrivateKernelIdentity.matches(reply.readString(), Process.myUid(), Process.myPid()) &&
                     reply.dataAvail() == 0
             } finally { data.recycle(); reply.recycle() }
         }
