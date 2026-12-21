@@ -12,9 +12,11 @@ import org.aitrading.gateway.synthetic.Role
 import android.view.WindowInsets
 
 class MainActivity : Activity() {
+    private var kernelPanel: PrivateKernelPanel? = null
     private var transport: NativeBinderPanel? = null
 
     override fun onDestroy() {
+        kernelPanel?.close()
         transport?.close()
         super.onDestroy()
     }
@@ -47,13 +49,14 @@ class MainActivity : Activity() {
             text = "Run owner transaction self-test"
             setOnClickListener { ownerStatus.text = PrivateTransactionSelfTest.run() }
         })
+        kernelPanel = PrivateKernelPanel(this, parent)
         ChallengePanel.attach(this, parent, Role.GATEWAY)
         // No intent extras, deep links or credential input; only gated synthetic Binder service.
         Thread {
             val vault = CanaryVault.evaluate(applicationContext)
             val isolation = IsolationProbe.collect(applicationContext, vault.roundTrip)
             val protocol = SyntheticSession.selfTest()
-            val report = "BTC Security Gateway 0.14-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\nSDK: ${Build.VERSION.SDK_INT}" +
+            val report = "BTC Security Gateway 0.15-prototype\nSynthetic prototype only\nUID: ${Process.myUid()}\nSDK: ${Build.VERSION.SDK_INT}" +
                 "\nKeystore round trip: ${if (vault.roundTrip) "PASS" else "FAILED"}\n" +
                 "Synthetic protocol: ${if (protocol) "PASS" else "FAILED"}\n" +
                 "Tampered ciphertext: ${if (vault.tamperRejected) "REJECTED" else "FAILED"}\n" +

@@ -32,7 +32,10 @@ def test_only_expected_components_no_permissions_or_shared_uid(module):
     assert [child.tag for child in app] == expected_components
     if module == "app":
         private, service = app.findall("service")
-        assert private.attrib == {NS + "name": ".TermuxDiagnosticService", NS + "exported": "false"}
+        assert private.attrib == {
+            NS + "name": ".TermuxDiagnosticService", NS + "exported": "false",
+            NS + "process": ":private_diagnostic",
+        }
         assert not list(private)
         assert service is not None
         assert service.attrib == {
@@ -52,7 +55,7 @@ def test_distinct_packages_and_shared_sources():
         config = (ROOT / module / "build.gradle.kts").read_text()
         assert f'applicationId = "{package}"' in config
         assert "isDebuggable = false" in config
-        assert "versionCode = 14" in config
+        assert "versionCode = 15" in config
         assert "../shared/src/main/java" in config
     assert apkcheck.PACKAGE != apkcheck.PROBE_PACKAGE
 
@@ -67,6 +70,7 @@ def test_challenge_only_input_and_no_authority():
             assert forbidden not in code
         if path.name not in (
             "SyntheticBinderService.kt", "BinderClientPanel.kt", "TermuxDiagnosticService.kt",
+            "PrivateKernelPanel.kt",
         ):
             assert "android.content.Intent" not in code
         if path.name != "ChallengePanel.kt":

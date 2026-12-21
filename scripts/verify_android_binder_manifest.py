@@ -31,14 +31,21 @@ def verify(module: str, tree: str) -> None:
                 break
             block.append(line.strip())
         attributes = [line for line in block if line.startswith("A: ")]
-        if len(block) != 2 or len(attributes) != 2:
-            raise ValueError("Unexpected service attributes or children")
         names = [name for name in remaining if any(
             re.match(r'A: android:name(?:\([^)]*\))?="' + re.escape(name) + r'"(?: |$)', x)
             for x in attributes
         )]
         if len(names) != 1:
             raise ValueError("Wrong or duplicate Binder service")
+        count = 3 if names[0] == PRIVATE else 2
+        if len(block) != count or len(attributes) != count:
+            raise ValueError("Unexpected service attributes or children")
+        if names[0] == PRIVATE and not any(
+            re.match(r'A: android:process(?:\([^)]*\))?="'
+                     r'(?:org\.aitrading\.gateway\.prototype)?:private_diagnostic"(?: |$)', x)
+            for x in attributes
+        ):
+            raise ValueError("Wrong private process")
         flag = remaining.pop(names[0])
         if not any(re.match(r'A: android:exported(?:\([^)]*\))?=\(type 0x12\)' + flag + r'(?: |$)', x)
                    for x in attributes):
