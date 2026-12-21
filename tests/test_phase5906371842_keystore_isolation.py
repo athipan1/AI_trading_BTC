@@ -69,7 +69,8 @@ def test_challenge_only_input_and_no_authority():
                           "ClipboardManager", "System.getenv"):
             assert forbidden not in code
         if path.name not in (
-            "SyntheticBinderService.kt", "BinderClientPanel.kt", "TermuxDiagnosticService.kt", "PrivateKernelPanel.kt",
+            "SyntheticBinderService.kt", "BinderClientPanel.kt", "TermuxDiagnosticService.kt",
+            "PrivateKernelPanel.kt",
         ):
             assert "android.content.Intent" not in code
         if path.name != "ChallengePanel.kt":
