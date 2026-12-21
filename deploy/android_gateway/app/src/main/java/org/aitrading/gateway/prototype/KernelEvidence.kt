@@ -5,7 +5,9 @@ import java.io.File
 import java.util.UUID
 
 internal object KernelEvidence {
-    const val EXTRA = "private_evidence_session"
+    const val ACTION_PREFIX = "org.aitrading.gateway.prototype.PRIVATE_EVIDENCE."
+    fun sessionFromAction(action: String?): String? = action?.takeIf { it.startsWith(ACTION_PREFIX) }
+        ?.removePrefix(ACTION_PREFIX)?.takeIf(::validSession)
     const val MAX = 8192
     fun validSession(id: String): Boolean = runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false)
     fun reasons(caller: Int, owner: Int, code: Int, reply: Boolean, flags: Int, size: Int, fd: Boolean): String =

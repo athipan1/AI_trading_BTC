@@ -33,7 +33,7 @@ class TermuxDiagnosticService : Service() {
         super.onDestroy()
     }
     override fun onBind(intent: Intent?): IBinder {
-        evidenceSession = intent?.getStringExtra(KernelEvidence.EXTRA)?.takeIf(KernelEvidence::validSession)
+        evidenceSession = KernelEvidence.sessionFromAction(intent?.action)
         // Separate explicit owner-only bind action, never a transaction command.
         if (intent?.action == DEATH_TEST && Build.VERSION.SDK_INT >= 28 &&
             Application.getProcessName() == packageName + ":private_diagnostic") {

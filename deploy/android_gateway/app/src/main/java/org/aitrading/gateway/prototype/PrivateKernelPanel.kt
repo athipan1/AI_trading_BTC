@@ -126,8 +126,7 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
         timeout = task
         try {
             if (!activity.bindService(Intent(activity, TermuxDiagnosticService::class.java).apply {
-                putExtra(KernelEvidence.EXTRA, sessionId)
-                if (deathTest) action = TermuxDiagnosticService.DEATH_TEST
+                action = if (deathTest) TermuxDiagnosticService.DEATH_TEST else KernelEvidence.ACTION_PREFIX + sessionId
             }, c, Context.BIND_AUTO_CREATE)) {
                 finish(c, "Private kernel IPC: BIND_FALSE")
             } else handler.postDelayed(task, 10000)
