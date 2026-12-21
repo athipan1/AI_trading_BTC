@@ -37,8 +37,17 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
         parent.addView(deathStart)
         parent.addView(copy)
         copy.setOnClickListener {
-            val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Synthetic IPC diagnostics", status.text))
+            val report = TextView(activity).apply {
+                text = status.text.toString()
+                setTextIsSelectable(true)
+                setPadding(24, 16, 24, 16)
+            }
+            val scroll = android.widget.ScrollView(activity).apply { addView(report) }
+            android.app.AlertDialog.Builder(activity)
+                .setTitle("Select and copy synthetic diagnostics")
+                .setView(scroll)
+                .setPositiveButton("Close", null)
+                .show()
         }
         start.setOnClickListener { begin(false) }
         deathStart.setOnClickListener { begin(true) }

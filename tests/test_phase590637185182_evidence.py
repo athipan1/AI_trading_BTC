@@ -16,3 +16,11 @@ def test_evidence_is_private_and_policy_independent():
     assert "KernelEvidence.read(activity.noBackupFilesDir, id)" in panel
     assert "UUID.randomUUID()" in panel
     assert "Termux integration: UNVERIFIED" in panel
+
+
+def test_diagnostics_copy_is_user_selected():
+    panel = next(ROOT.rglob("PrivateKernelPanel.kt")).read_text()
+    assert "setTextIsSelectable(true)" in panel
+    assert "copy.setOnClickListener" in panel
+    assert "ClipboardManager" not in panel
+    assert "setPrimaryClip" not in panel
