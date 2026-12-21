@@ -9,7 +9,7 @@ import android.os.Process
 
 /** Private diagnostic only. No external caller is authorized. */
 class TermuxDiagnosticService : Service() {
-    private val endpoint = PrivateDiagnosticEndpoint { TermuxIdentityDiagnostic.report(applicationContext) }
+    private val endpoint = PrivateDiagnosticEndpoint { "SYNTHETIC_KERNEL:${Binder.getCallingUid()}:${Binder.getCallingPid()}:${Process.myUid()}:${Process.myPid()}" }
     override fun onBind(intent: Intent?): IBinder = endpoint
 }
 
