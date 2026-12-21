@@ -27,6 +27,7 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
     private var recipient: IBinder.DeathRecipient? = null
     private var timeout: Runnable? = null
     private var closed = false
+    private var cancellation: java.util.concurrent.atomic.AtomicBoolean? = null
 
     init {
         parent.addView(status)
@@ -39,6 +40,8 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
     private fun finish(c: ServiceConnection, result: String) {
         if (connection !== c) return
         connection = null
+        cancellation?.set(true)
+        cancellation = null
         lease.finishSession()
         timeout?.let { handler.removeCallbacks(it) }
         timeout = null
@@ -64,7 +67,7 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
         status.text = "Private kernel IPC: RUNNING"
         val c = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                if (connection !== this) return
+                if (connection !== this || remote != null) return
                 val current = this
                 remote = binder
                 val death = IBinder.DeathRecipient {
@@ -82,10 +85,20 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
                     return
                 }
                 if (!lease.startWorker()) { finish(current, "Worker lease: BLOCKED"); return }
-                Thread {
-                    val result = try { exercise(binder) } catch (_: Exception) { "Private kernel IPC: UNVERIFIED" }
-                    handler.post { lease.finishWorker(); finish(current, result) }
-                }.start()
+                val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+                cancellation = cancelled
+                try {
+                    Thread {
+                        var result = "Private kernel IPC: UNVERIFIED"
+                        try { result = exercise(binder, cancelled) }
+                        finally {
+                            handler.post { lease.finishWorker(); finish(current, result) }
+                        }
+                    }.start()
+                } catch (_: Exception) {
+                    lease.finishWorker()
+                    finish(current, "Worker start: UNVERIFIED")
+                }
             }
             override fun onServiceDisconnected(name: ComponentName) {
                 if (!deathTest) finish(this, "Service disconnected: OBSERVED")
@@ -105,16 +118,20 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
         } catch (_: Exception) { finish(c, "Private kernel IPC: BIND_UNVERIFIED") }
     }
 
-    private fun exercise(binder: IBinder): String {
+    private fun exercise(binder: IBinder, cancelled: java.util.concurrent.atomic.AtomicBoolean): String {
         val results = mutableListOf<String>()
+        var detail = ""
         fun valid(): Boolean {
             val data = Parcel.obtain()
             val reply = Parcel.obtain()
             try {
-                if (!binder.transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0)) return false
+                if (!binder.transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0)) { detail = "transaction rejected"; return false }
                 reply.readException()
-                return PrivateKernelIdentity.matches(reply.readString(), Process.myUid(), Process.myPid()) &&
-                    reply.dataAvail() == 0
+                val value = reply.readString()
+                val identity = PrivateKernelIdentity.matches(value, Process.myUid(), Process.myPid())
+                val remaining = reply.dataAvail()
+                detail = "identity=$identity remaining=$remaining expectedUid=${Process.myUid()} expectedPid=${Process.myPid()}"
+                return identity && remaining == 0
             } finally { data.recycle(); reply.recycle() }
         }
         fun rejected(code: Int = IBinder.FIRST_CALL_TRANSACTION, fill: (Parcel) -> Unit = {}): Boolean {
@@ -126,8 +143,10 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
             } finally { data.recycle(); reply.recycle() }
         }
         fun record(name: String, test: () -> Boolean) {
-            val ok = try { test() } catch (_: Exception) { false }
+            detail = ""
+            val ok = if (cancelled.get()) false else try { test() } catch (e: Exception) { detail = e.javaClass.simpleName; false }
             results.add("$name: " + if (ok) "PASS" else "NOT_PASS")
+            if (!ok && detail.isNotEmpty()) android.util.Log.w("PrivateKernelIPC", "$name: $detail")
         }
         record("Kernel caller UID/PID and remote PID") { valid() }
         record("Wrong code rejected") { rejected(code = 2) }
