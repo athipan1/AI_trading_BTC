@@ -17,7 +17,10 @@ def test_manifest_has_no_permissions_and_only_gated_ipc() -> None:
     assert "isDebuggable = false" in (ROOT / "app/build.gradle.kts").read_text()
     assert [node.tag for node in app] == ["service", "service", "activity"]
     private, service = app.findall("service")
-    assert private.attrib == {NS + "name": ".TermuxDiagnosticService", NS + "exported": "false"}
+    assert private.attrib == {
+            NS + "name": ".TermuxDiagnosticService", NS + "exported": "false",
+            NS + "process": ":private_diagnostic",
+        }
     assert not list(private)
     assert service is not None
     assert service.get(NS + "name") == "org.aitrading.gateway.prototype.SyntheticBinderService"
