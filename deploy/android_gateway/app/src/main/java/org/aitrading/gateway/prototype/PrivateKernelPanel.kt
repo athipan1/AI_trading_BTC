@@ -27,12 +27,28 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
     private var recipient: IBinder.DeathRecipient? = null
     private var timeout: Runnable? = null
     private var closed = false
+    private var sessionId: String? = null
+    private val copy = Button(activity).apply { text = "Copy runtime diagnostics"; isEnabled = false }
     private var cancellation: java.util.concurrent.atomic.AtomicBoolean? = null
 
     init {
         parent.addView(status)
         parent.addView(start)
         parent.addView(deathStart)
+        parent.addView(copy)
+        copy.setOnClickListener {
+            val report = TextView(activity).apply {
+                text = status.text.toString()
+                setTextIsSelectable(true)
+                setPadding(24, 16, 24, 16)
+            }
+            val scroll = android.widget.ScrollView(activity).apply { addView(report) }
+            android.app.AlertDialog.Builder(activity)
+                .setTitle("Select and copy synthetic diagnostics")
+                .setView(scroll)
+                .setPositiveButton("Close", null)
+                .show()
+        }
         start.setOnClickListener { begin(false) }
         deathStart.setOnClickListener { begin(true) }
     }
@@ -52,8 +68,11 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
         val unlink = if (b != null && d != null) runCatching { b.unlinkToDeath(d, 0) }.getOrDefault(false) else true
         val unbind = runCatching { activity.unbindService(c) }.isSuccess
         if (!closed) {
-            status.text = result + "\nDeath recipient cleanup: " + (if (unlink) "RELEASED" else "UNVERIFIED") +
+            val id = sessionId
+            val evidence = if (id == null) "" else runCatching { KernelEvidence.read(activity.noBackupFilesDir, id) }.getOrDefault("")
+            status.text = result + "\nSession: $id\nService evidence: " + evidence.ifEmpty { "UNVERIFIED" } + "\nDeath recipient cleanup: " + (if (unlink) "RELEASED" else "UNVERIFIED") +
                 "\nBinding cleanup: " + (if (unbind) "RELEASED" else "UNVERIFIED") + "\nDeployment: BLOCKED"
+            copy.isEnabled = true
             start.isEnabled = true
             deathStart.isEnabled = true
         }
@@ -62,6 +81,10 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
     private fun begin(deathTest: Boolean) {
         if (closed || connection != null) return
         if (!lease.acquire()) { status.text = "Previous worker still active: BLOCKED"; return }
+        sessionId = java.util.UUID.randomUUID().toString()
+        copy.isEnabled = false
+        // Only remove old evidence after acquiring the exclusive worker lease.
+        activity.noBackupFilesDir.listFiles()?.filter { it.name.startsWith("kernel-evidence-") }?.forEach { it.delete() }
         start.isEnabled = false
         deathStart.isEnabled = false
         status.text = "Private kernel IPC: RUNNING"
@@ -91,6 +114,7 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
                     Thread {
                         var result = "Private kernel IPC: UNVERIFIED"
                         try { result = exercise(binder, cancelled) }
+                        catch (e: Exception) { result = "Private kernel IPC: UNVERIFIED (${e.javaClass.simpleName})" }
                         finally {
                             handler.post { lease.finishWorker(); finish(current, result) }
                         }
@@ -111,7 +135,7 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
         timeout = task
         try {
             if (!activity.bindService(Intent(activity, TermuxDiagnosticService::class.java).apply {
-                if (deathTest) action = TermuxDiagnosticService.DEATH_TEST
+                action = if (deathTest) TermuxDiagnosticService.DEATH_TEST else KernelEvidence.ACTION_PREFIX + sessionId
             }, c, Context.BIND_AUTO_CREATE)) {
                 finish(c, "Private kernel IPC: BIND_FALSE")
             } else handler.postDelayed(task, 10000)
@@ -146,7 +170,7 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
             detail = ""
             val ok = if (cancelled.get()) false else try { test() } catch (e: Exception) { detail = e.javaClass.simpleName; false }
             results.add("$name: " + if (ok) "PASS" else "NOT_PASS")
-            if (!ok && detail.isNotEmpty()) android.util.Log.w("PrivateKernelIPC", "$name: $detail")
+            if (detail.isNotEmpty()) results.add("Client diagnostic: $detail")
         }
         record("Kernel caller UID/PID and remote PID") { valid() }
         record("Wrong code rejected") { rejected(code = 2) }
@@ -159,7 +183,7 @@ internal class PrivateKernelPanel(private val activity: Activity, parent: Linear
             finally { try { pipe[0].close() } finally { pipe[1].close() } }
         }
         record("Recovery after FD") { valid() }
-        val overall = if (results.all { it.endsWith(": PASS") }) "PASS" else "NOT_PASS"
+        val overall = if (results.count { it.endsWith(": PASS") } == 7) "PASS" else "NOT_PASS"
         return "Private kernel IPC: $overall\n" + results.joinToString("\n") +
             "\nNull reply / flags: LOCAL POLICY ONLY\nBinder death: NOT EXERCISED\nTermux integration: UNVERIFIED"
     }
